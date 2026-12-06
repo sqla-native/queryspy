@@ -11,8 +11,8 @@ jobs:
   queryspy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install -e .[test] queryspy
@@ -26,7 +26,7 @@ Findings appear as annotations on the pull request, on the exact line that
 caused them.
 
 `@v0` is a floating tag that moves with each release, so you get fixes without
-touching your workflow. Pin to an exact release (`@v0.3.0`) if you would rather
+touching your workflow. Pin to an exact release (`@v0.6.0`) if you would rather
 control that yourself.
 
 The action deliberately does **not** install Python or your dependencies —
@@ -58,7 +58,7 @@ pytest --queryspy-report=queryspy.sarif
 
 ```yaml
 - run: pytest --queryspy-report=queryspy.sarif
-- uses: github/codeql-action/upload-sarif@v3
+- uses: github/codeql-action/upload-sarif@v4
   if: always()
   with:
     sarif_file: queryspy.sarif
@@ -74,7 +74,7 @@ pytest --queryspy-report=queryspy.json
 ```json
 {
   "tool": "queryspy",
-  "version": "0.2.0",
+  "version": "0.6.0",
   "findings": [
     {
       "kind": "lazy_load",
