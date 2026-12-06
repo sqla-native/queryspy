@@ -235,10 +235,12 @@ updates there may merge on green CI without ceremony.
 ### 10. Releasing
 
 Bump `version` in `pyproject.toml` **and** `__version__` in
-`src/queryspy/__init__.py` to the same value, then tag `vX.Y.Z` and push the
-tag. `.github/workflows/release.yml` publishes to PyPI via **Trusted
-Publishing** (OIDC — no token, no secret). Verify the version appears on PyPI
-and that the tag points at the release commit.
+`src/queryspy/__init__.py` to the same value, along with the release quoted in
+`docs/ci.md` (the `@vX.Y.Z` pin and the JSON example, which `tests/test_docs.py`
+holds to `__version__`), then tag `vX.Y.Z` and push the tag.
+`.github/workflows/release.yml` publishes to PyPI via **Trusted Publishing**
+(OIDC — no token, no secret). Verify the version appears on PyPI and that the
+tag points at the release commit.
 
 ---
 

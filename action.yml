@@ -13,7 +13,7 @@ branding:
 #   permissions:
 #     security-events: write   # required when upload is true
 #
-#   - uses: actions/setup-python@v5
+#   - uses: actions/setup-python@v7
 #   - run: pip install -e .[test] queryspy
 #   - uses: sqla-native/queryspy@v0
 #     with:
