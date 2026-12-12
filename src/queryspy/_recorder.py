@@ -4,6 +4,12 @@ Two layers, deliberately kept apart (constitution rule 6):
 
 * ``do_orm_execute`` gives ORM-level records with lazy-load attribution. This is
   where N+1 lives.
+* ``before_execute`` gives the reads the application sends straight to a
+  ``Connection`` - Core statements and ``text()`` - which never touch a
+  ``Session`` and so never reach the ORM hook. Only statements the
+  application's own code passed to ``Connection.execute`` are kept (see
+  ``direct_caller``): a statement the ORM or a dialect issued is either already
+  recorded or not the user's.
 * ``before_cursor_execute`` / ``after_cursor_execute`` give the ground-truth
   statement count and the time actually spent in the driver, including flushes
   that never reach the ORM execute hook at all.
@@ -21,6 +27,7 @@ cover async for free.
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from contextvars import ContextVar
@@ -28,18 +35,22 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Engine, event
+from sqlalchemy import Engine, TextClause, event
 from sqlalchemy.orm import ORMExecuteState, Session
 
 from ._detect import DEFAULT_THRESHOLD, Finding, detect
-from ._frames import AppFrame, capture_app_frame
+from ._frames import AppFrame, capture_app_frame, direct_caller
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-__all__ = ["QueryRecord", "Recorder", "SlowStatement"]
+__all__ = ["ExecutedStatement", "QueryRecord", "Recorder", "SlowStatement"]
 
 _START_KEY = "_queryspy_started"
+
+# A ``text()`` statement that reads. Its first keyword is the only signal there
+# is: SQLAlchemy does not parse textual SQL, so ``is_select`` is False for it.
+_TEXT_READ = re.compile(r"\s*\(*\s*(?:SELECT|WITH)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -48,6 +59,16 @@ class SlowStatement:
 
     sql: str
     duration_ms: float
+
+
+@dataclass(frozen=True)
+class ExecutedStatement:
+    """One statement that reached the driver, kept so a budget failure can say
+    which statements it counted."""
+
+    sql: str
+    frame: AppFrame | None
+    """Where in the application's code it came from, when stacks are captured."""
 
 
 @dataclass(frozen=True)
@@ -109,7 +130,15 @@ class Recorder:
 
     capture_stacks: bool = True
     session_filter: Session | None = None
+    keep_statements: bool = False
+    """Keep every statement that reaches the driver in ``statements``, so a
+    count failure can list them. Off by default: it costs a stack walk per
+    statement on top of the count."""
     orm_records: list[QueryRecord] = field(default_factory=list)
+    core_records: list[QueryRecord] = field(default_factory=list)
+    """Reads the application sent straight to a ``Connection``: Core
+    statements and ``text()`` that never passed through a ``Session``."""
+    statements: list[ExecutedStatement] = field(default_factory=list)
     cursor_count: int = 0
     db_duration_ms: float = 0.0
     slowest: SlowStatement | None = None
@@ -125,7 +154,7 @@ class Recorder:
 
     def findings(self, *, threshold: int = DEFAULT_THRESHOLD) -> list[Finding]:
         """Every problem visible in what has been recorded so far, worst first."""
-        return detect(self.orm_records, threshold=threshold)
+        return detect([*self.orm_records, *self.core_records], threshold=threshold)
 
     def _observe(self, statement: str, elapsed_ms: float) -> None:
         self.db_duration_ms += elapsed_ms
@@ -213,17 +242,35 @@ def _describe_path(state: ORMExecuteState) -> tuple[str | None, bool | None]:
     return (".".join(parts) if parts else None), uselist
 
 
-def _on_orm_execute(state: ORMExecuteState) -> None:
-    active = _active.get()
-    if not active or not state.is_select:
-        return
-    listeners = [rec for rec in active if rec._accepts(state.session)]
-    if not listeners:
-        return
+def _is_text_read(statement: Any) -> bool:
+    return isinstance(statement, TextClause) and _TEXT_READ.match(statement.text) is not None
 
+
+def _is_read(statement: Any) -> bool:
+    return bool(getattr(statement, "is_select", False)) or _is_text_read(statement)
+
+
+def _plain_record(statement: Any, frame: AppFrame | None) -> QueryRecord:
+    """A record with nothing ORM-specific to say: Core, or ``text()``."""
+    return QueryRecord(
+        statement=statement,
+        is_lazy_load=False,
+        is_column_load=False,
+        entity=None,
+        path=None,
+        uselist=None,
+        frame=frame,
+        ignored=_ignore_depth.get() > 0,
+    )
+
+
+def _orm_record(state: ORMExecuteState, frame: AppFrame | None) -> QueryRecord:
+    if not state.is_select:
+        # ``text()`` run through a Session. Its load options do not exist, and
+        # reading ``lazy_loaded_from`` would raise inside the user's execute.
+        return _plain_record(state.statement, frame)
     path, uselist = _describe_path(state)
-    frame = capture_app_frame() if any(rec.capture_stacks for rec in listeners) else None
-    record = QueryRecord(
+    return QueryRecord(
         statement=state.statement,
         is_lazy_load=state.lazy_loaded_from is not None,
         is_column_load=bool(state.is_column_load),
@@ -233,8 +280,40 @@ def _on_orm_execute(state: ORMExecuteState) -> None:
         frame=frame,
         ignored=_ignore_depth.get() > 0,
     )
+
+
+def _on_orm_execute(state: ORMExecuteState) -> None:
+    active = _active.get()
+    if not active or not (state.is_select or _is_text_read(state.statement)):
+        return
+    listeners = [rec for rec in active if rec._accepts(state.session)]
+    if not listeners:
+        return
+    frame = capture_app_frame() if any(rec.capture_stacks for rec in listeners) else None
+    record = _orm_record(state, frame)
     for recorder in listeners:
         recorder.orm_records.append(record)
+
+
+def _on_core_execute(
+    conn: Any,
+    clauseelement: Any,
+    multiparams: Any,
+    params: Any,
+    execution_options: Any,
+) -> None:
+    # A recorder narrowed to one session wants that session's statements, and
+    # a statement sent straight to a Connection belongs to no session.
+    listeners = [rec for rec in _active.get() if rec.session_filter is None]
+    if not listeners or not _is_read(clauseelement):
+        return
+    direct, frame = direct_caller()
+    if not direct:
+        return
+    wants_stacks = any(recorder.capture_stacks for recorder in listeners)
+    record = _plain_record(clauseelement, frame if wants_stacks else None)
+    for recorder in listeners:
+        recorder.core_records.append(record)
 
 
 def _on_cursor_execute(
@@ -248,6 +327,12 @@ def _on_cursor_execute(
     active = _active.get()
     if not active:
         return
+    keeping = [rec for rec in active if rec.keep_statements]
+    if keeping:
+        frame = capture_app_frame() if any(rec.capture_stacks for rec in keeping) else None
+        executed = ExecutedStatement(sql=" ".join(statement.split()), frame=frame)
+        for recorder in keeping:
+            recorder.statements.append(executed)
     for recorder in active:
         recorder.cursor_count += 1
     # Stack the start time on the connection: one connection runs one statement
@@ -274,12 +359,14 @@ def _on_cursor_execute_done(
 
 def _install() -> None:
     event.listen(Session, "do_orm_execute", _on_orm_execute)
+    event.listen(Engine, "before_execute", _on_core_execute)
     event.listen(Engine, "before_cursor_execute", _on_cursor_execute)
     event.listen(Engine, "after_cursor_execute", _on_cursor_execute_done)
 
 
 def _uninstall() -> None:
     event.remove(Session, "do_orm_execute", _on_orm_execute)
+    event.remove(Engine, "before_execute", _on_core_execute)
     event.remove(Engine, "before_cursor_execute", _on_cursor_execute)
     event.remove(Engine, "after_cursor_execute", _on_cursor_execute_done)
 
@@ -312,6 +399,7 @@ def listeners_installed() -> bool:
     """Whether queryspy currently has listeners registered. Used by the tests."""
     return (
         event.contains(Session, "do_orm_execute", _on_orm_execute)
+        or event.contains(Engine, "before_execute", _on_core_execute)
         or event.contains(Engine, "before_cursor_execute", _on_cursor_execute)
         or event.contains(Engine, "after_cursor_execute", _on_cursor_execute_done)
     )

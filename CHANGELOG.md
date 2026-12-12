@@ -4,6 +4,55 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-12
+
+### Fixed
+
+- **pytest-xdist.** Each worker used to write the report and the baseline
+  from its own share of the tests, and the controller, which runs no tests,
+  finished last and overwrote both: `pytest -n 2 --queryspy-baseline-update`
+  wrote a baseline with no entries, the report came out empty, and every
+  worker called the baseline entries it did not happen to run stale. Workers
+  now hand their findings to the controller, which writes the report and
+  settles the baseline once, from the whole run. If a worker crashes, the
+  report is still written, the baseline is left unchanged and the run says
+  which worker stopped, because a partial run must not prune entries.
+
+### Added
+
+- **Loops of statements sent straight to a `Connection` are reported** as
+  `repeated_statement`, sync and async, with the line of the loop. Before,
+  only statements run through a `Session` were recorded, so a Core
+  `conn.execute(select(...))` loop went unreported. Only statements the
+  application's own code passed to `execute()` count: the ones a dialect, the
+  ORM, a migration tool or another library runs on its behalf are left out, so
+  `create_all()` and reflection inside a test stay silent (checked on SQLite,
+  Postgres and MySQL).
+- **`text()` reads run through a `Session` are recorded.** SQLAlchemy does not
+  parse textual SQL, so they were dropped as non-`SELECT`s; a `text()` whose
+  first keyword is `SELECT` or `WITH` is now a read like any other.
+- **Statements with their values formatted into the SQL group together.**
+  `repeated_statement` compares statements with string and numeric literals
+  replaced by `?`, so `text(f"... WHERE id = {i}")` in a loop is one finding,
+  as the same loop with a bound parameter already was. Its label is written
+  the same way. Baselines normalize the stored label on load, so a file written
+  by 0.6 keeps matching.
+- **A budget failure lists the statements it counted**, in order, each with
+  the line of your code that ran it. A run of the same statement from the same
+  line, the shape of an N+1, is one entry with its count. This applies to
+  `queryspy_budget`, the marker's `max_queries`, `assert_max_queries()` and
+  `assert_num_queries()`. `record(keep_statements=True)` and
+  `Recorder.statements` expose the same list.
+
+### Changed
+
+- **More findings under `--queryspy-strict` and `queryspy_fail_on =
+  repeated_statement`.** The new detection above can report loops that 0.6
+  missed. `lazy_load` and `column_load` are unchanged, so a suite gating on
+  those two only sees no difference.
+- Recording costs about 1.5 µs more per statement (roughly 3% of the
+  benchmark's baseline query time), for the `Connection` check.
+
 ## [0.6.0] - 2026-10-22
 
 ### Removed
@@ -303,6 +352,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.7.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.7.0
 [0.6.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.6.0
 [0.5.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.5.1
 [0.5.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.5.0

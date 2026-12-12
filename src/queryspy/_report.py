@@ -12,11 +12,14 @@ from ._detect import Finding
 from ._hints import hint_for
 
 if TYPE_CHECKING:
-    from ._recorder import SlowStatement
+    from ._recorder import ExecutedStatement, SlowStatement
 
-__all__ = ["render_finding", "render_findings", "render_timing"]
+__all__ = ["render_finding", "render_findings", "render_statements", "render_timing"]
 
 _MAX_SQL = 120
+_MAX_STATEMENT_LINES = 40
+"""Runs of statements listed in a count failure before the rest are summed up.
+A budget blown by a thousand queries should still fit on a screen."""
 
 _HEADLINES = {
     "lazy_load": "N+1 detected: {count} queries for {label} (lazy load)",
@@ -62,3 +65,38 @@ def render_timing(db_duration_ms: float, slowest: SlowStatement | None) -> str:
     return (
         f"{line}, {slowest.duration_ms:.1f}ms of it in one statement:\n  {_truncate(slowest.sql)}"
     )
+
+
+def _runs(statements: list[ExecutedStatement]) -> list[tuple[int, int, ExecutedStatement]]:
+    """Consecutive identical statements from the same line, as (first, count, statement)."""
+    runs: list[tuple[int, int, ExecutedStatement]] = []
+    for position, statement in enumerate(statements, start=1):
+        if runs and runs[-1][2] == statement:
+            first, count, _ = runs[-1]
+            runs[-1] = (first, count + 1, statement)
+        else:
+            runs.append((position, 1, statement))
+    return runs
+
+
+def render_statements(statements: list[ExecutedStatement]) -> str:
+    """Every statement a count failure counted, in order, with where it came from.
+
+    A run of the same statement from the same line - the shape of an N+1 - is
+    one entry with its count, so the loop is visible at a glance instead of
+    being a screenful of identical lines.
+    """
+    runs = _runs(statements)
+    noun = "statement" if len(statements) == 1 else "statements"
+    lines = [f"{len(statements)} {noun}, in order:"]
+    for first, count, statement in runs[:_MAX_STATEMENT_LINES]:
+        position = str(first) if count == 1 else f"{first}-{first + count - 1}"
+        repeat = "" if count == 1 else f" ({count} times)"
+        lines.append(f"  {position}. {_truncate(statement.sql)}{repeat}")
+        if statement.frame is not None:
+            lines.append(f"     from {statement.frame}")
+    hidden = runs[_MAX_STATEMENT_LINES:]
+    if hidden:
+        rest = sum(count for _, count, _ in hidden)
+        lines.append(f"  ... and {rest} more")
+    return "\n".join(lines)

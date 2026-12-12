@@ -248,3 +248,78 @@ async def test_async_lazy_load_and_attribution(backend: tuple[str, str, str]) ->
         await engine.dispose()
         Base.metadata.drop_all(sync_engine)
         sync_engine.dispose()
+
+
+# ------------------------------------------------- Connection and text() (0.7)
+
+
+def test_core_loop_on_a_connection_is_detected(engine: Engine) -> None:
+    table = User.__table__
+    with engine.connect() as conn, record() as spy:
+        for user_id in (1, 2, 3):
+            conn.execute(select(table).where(table.c.id == user_id)).all()
+
+    [finding] = spy.findings()
+    assert (finding.kind, finding.count) == ("repeated_statement", 3)
+    assert finding.frame is not None
+    assert finding.frame.function == "test_core_loop_on_a_connection_is_detected"
+
+
+def test_literal_text_loop_through_a_session_is_detected(session: Session) -> None:
+    with record() as spy:
+        for user_id in (1, 2, 3):
+            session.execute(text(f"SELECT name FROM queryspy_user WHERE id = {user_id}")).all()
+    assert [(f.kind, f.count) for f in spy.findings()] == [("repeated_statement", 3)]
+
+
+def test_dialect_statements_are_not_the_application(engine: Engine) -> None:
+    """Postgres and MySQL check table existence and reflect with Core statements
+    of their own; none of them may become a record."""
+    from sqlalchemy import inspect
+
+    with record() as spy:
+        Base.metadata.drop_all(engine)
+        Base.metadata.create_all(engine)
+        inspector = inspect(engine)
+        for table in ("queryspy_user", "queryspy_address"):
+            inspector.get_columns(table)
+            inspector.get_foreign_keys(table)
+            inspector.get_indexes(table)
+    assert spy.core_records == []
+    assert spy.findings() == []
+
+
+def test_a_fresh_engine_connecting_is_not_the_application(backend: tuple[str, str, str]) -> None:
+    """First-connect initialization runs dialect queries; two engines in one
+    window must not look like a repeated statement."""
+    with record() as spy:
+        for _ in range(2):
+            engine = create_engine(backend[1])
+            with engine.connect():
+                pass
+            engine.dispose()
+    assert spy.core_records == []
+    assert spy.findings() == []
+
+
+@pytest.mark.asyncio
+async def test_async_core_loop_is_detected(backend: tuple[str, str, str]) -> None:
+    _name, sync_url, async_var = backend
+    sync_engine = create_engine(sync_url)
+    Base.metadata.drop_all(sync_engine)
+    Base.metadata.create_all(sync_engine)
+    engine = create_async_engine(_url(async_var))
+    table = User.__table__
+    try:
+        async with engine.connect() as conn:
+            with record() as spy:
+                for user_id in (1, 2, 3):
+                    await conn.execute(select(table).where(table.c.id == user_id))
+        [finding] = spy.findings()
+        assert (finding.kind, finding.count) == ("repeated_statement", 3)
+        assert finding.frame is not None
+        assert finding.frame.function == "test_async_core_loop_is_detected"
+    finally:
+        await engine.dispose()
+        Base.metadata.drop_all(sync_engine)
+        sync_engine.dispose()

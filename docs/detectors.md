@@ -64,6 +64,24 @@ It also catches the case where parents are fetched one at a time while
 relationships are eagerly configured — measured at 6 queries across two repeated
 templates, with `lazy_loaded_from` unset on every one.
 
+It is not limited to the ORM. A loop of Core statements on a `Connection`, sync
+or async, and a loop of `text()` reads count too:
+
+```python
+with engine.connect() as conn:
+    for user_id in user_ids:
+        conn.execute(select(users).where(users.c.id == user_id))  # N queries
+```
+
+Statements are compared with their literal values replaced by `?`, so a loop
+that formats each value into the SQL - `text(f"... WHERE id = {user_id}")` - is
+the same finding as one that binds it.
+
+Only statements your own code passes to `execute()` are considered. The Core
+statements a dialect runs to check a table exists or to reflect it, and the
+ones the ORM or another library runs for you, are not yours and are never
+reported.
+
 ## What it will not flag
 
 A tool that flags correct code gets uninstalled the same day, so the
@@ -78,6 +96,8 @@ these produce a finding:
 - a relationship configured `lazy="selectin"` loaded over a batch of parents
 - bulk inserts and updates
 - autoflush INSERTs preceding a SELECT
+- `metadata.create_all()`, `drop_all()` and reflection inside a test
+- statements that differ in shape, not only in their values
 
 !!! warning "Why `is_relationship_load` is not the signal"
 

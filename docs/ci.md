@@ -26,7 +26,7 @@ Findings appear as annotations on the pull request, on the exact line that
 caused them.
 
 `@v0` is a floating tag that moves with each release, so you get fixes without
-touching your workflow. Pin to an exact release (`@v0.6.0`) if you would rather
+touching your workflow. Pin to an exact release (`@v0.7.0`) if you would rather
 control that yourself.
 
 The action deliberately does **not** install Python or your dependencies —
@@ -74,7 +74,7 @@ pytest --queryspy-report=queryspy.json
 ```json
 {
   "tool": "queryspy",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "findings": [
     {
       "kind": "lazy_load",

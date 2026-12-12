@@ -17,6 +17,11 @@ not, so the same statement has two texts. Labels are compared with every
 ``AS <alias>`` removed, which also lets a baseline recorded on one version gate
 a suite running on the other.
 
+Literal values are replaced by ``?`` on both sides too. Since 0.7 a
+``repeated_statement`` label is written that way, so that a loop formatting
+each value into its SQL is one finding rather than one per value; normalizing
+the file side as well keeps a baseline written by 0.6 matching.
+
 **It also excludes which test found it.** Findings are attributed to the ORM
 call site, so two tests exercising the same helper produce one entry, not two.
 That is the intent: a baseline tracks code locations that have a problem, not
@@ -34,7 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ._detect import Finding
+from ._detect import Finding, normalize_literals
 
 __all__ = ["BaselineEntry", "canonical_label", "entry_for", "load", "save", "split", "stale"]
 
@@ -44,12 +49,12 @@ _ALIAS = re.compile(r' AS (?:"[^"]*"|`[^`]*`|\[[^\]]*\]|\w+)')
 
 
 def canonical_label(label: str) -> str:
-    """``label`` with every ``AS <alias>`` removed.
+    """``label`` with every ``AS <alias>`` removed and literals replaced by ``?``.
 
     The aliases are rendering, not identity: SQLAlchemy 2.0 writes
     ``SELECT project.id AS project_id`` where 2.1 writes ``SELECT project.id``.
     """
-    return _ALIAS.sub("", label)
+    return normalize_literals(_ALIAS.sub("", label))
 
 
 @dataclass(frozen=True)
