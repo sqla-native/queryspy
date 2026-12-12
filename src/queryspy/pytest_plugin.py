@@ -26,8 +26,9 @@ from ._baseline import save as save_baseline
 from ._baseline import split as split_baseline
 from ._baseline import stale as stale_entries
 from ._detect import DEFAULT_THRESHOLD, KINDS, Finding
+from ._frames import AppFrame
 from ._recorder import Recorder
-from ._report import render_findings
+from ._report import render_findings, render_statements
 from ._serialize import to_json, to_sarif
 from .api import NPlusOneError, QueryCountError, record
 
@@ -37,6 +38,10 @@ _MARKER = "queryspy"
 _FINDINGS: pytest.StashKey[list[Finding]] = pytest.StashKey()
 _BASELINE: pytest.StashKey[set[BaselineEntry]] = pytest.StashKey()
 _FAIL_ON: pytest.StashKey[frozenset[str]] = pytest.StashKey()
+_LOST_WORKERS: pytest.StashKey[list[str]] = pytest.StashKey()
+_WORKER_OUTPUT_KEY = "queryspy_findings"
+"""Where an xdist worker hands its findings to the controller, in
+``config.workeroutput``; xdist ships that dict back when the worker finishes."""
 _ALL_KINDS = frozenset(KINDS)
 
 
@@ -201,7 +206,8 @@ def _enforce(
 ) -> None:
     if policy.max_queries is not None and recorder.query_count > policy.max_queries:
         raise QueryCountError(
-            f"expected at most {policy.max_queries} queries, got {recorder.query_count}"
+            f"expected at most {policy.max_queries} queries, got {recorder.query_count}\n\n"
+            + render_statements(recorder.statements)
         )
     if not policy.fail_on:
         return
@@ -222,7 +228,10 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
     if not policy.active:
         return (yield)
 
-    with record(capture_stacks=policy.capture_stacks) as recorder:
+    with record(
+        capture_stacks=policy.capture_stacks,
+        keep_statements=policy.max_queries is not None,
+    ) as recorder:
         result = yield
 
     root = str(item.config.rootpath)
@@ -287,11 +296,88 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
     """Write the report and settle the baseline, if either was asked for.
 
     Runs regardless of test outcomes: both are most useful when the run failed.
+
+    Under pytest-xdist each worker only saw its share of the tests, so a worker
+    hands its findings to the controller instead of writing anything; the
+    controller, which ran no tests, writes once from the merged set.
     """
-    findings = _collected(session.config)
-    root = str(session.config.rootpath)
+    config = session.config
+    findings = _collected(config)
+    if _is_xdist_worker(config):
+        config.workeroutput[_WORKER_OUTPUT_KEY] = [_encode(f) for f in findings]  # type: ignore[attr-defined]
+        return
+    root = str(config.rootpath)
+    lost = config.stash.get(_LOST_WORKERS, [])
+    reporter = config.pluginmanager.get_plugin("terminalreporter")
+    if lost:
+        _note(
+            reporter,
+            f"queryspy: {'worker' if len(lost) == 1 else 'workers'} {', '.join(lost)} "
+            "stopped without reporting; findings from their tests are missing",
+        )
     _write_report(session, findings, root)
+    if lost:
+        if _baseline_path(config) is not None:
+            _note(reporter, "queryspy: baseline left unchanged because the run is incomplete")
+        return
     _handle_baseline(session, findings, root)
+
+
+def _is_xdist_worker(config: pytest.Config) -> bool:
+    return hasattr(config, "workerinput")
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: Any, error: object) -> None:
+    """Merge one xdist worker's findings into the controller's.
+
+    A worker that crashed sends nothing. It is remembered rather than skipped,
+    so the controller does not rewrite a baseline, or call entries stale, from
+    a run that is missing part of the suite.
+    """
+    config = node.config
+    output = getattr(node, "workeroutput", None) or {}
+    payload = output.get(_WORKER_OUTPUT_KEY) if error is None else None
+    if payload is None:
+        name = str(getattr(node, "workerinput", {}).get("workerid", node))
+        config.stash.setdefault(_LOST_WORKERS, []).append(name)
+        return
+    merged = _collected(config)
+    merged.extend(_decode(item) for item in payload)
+    # Workers finish in whatever order they finish; keep the report stable.
+    # The sort is stable, so each test's own worst-first order survives.
+    merged.sort(key=lambda finding: finding.origin or "")
+
+
+def _encode(finding: Finding) -> dict[str, Any]:
+    """A finding as the plain types execnet can carry between processes."""
+    frame = finding.frame
+    return {
+        "kind": finding.kind,
+        "label": finding.label,
+        "count": finding.count,
+        "sql": finding.sql,
+        "frame": None
+        if frame is None
+        else {"filename": frame.filename, "lineno": frame.lineno, "function": frame.function},
+        "entity": finding.entity,
+        "uselist": finding.uselist,
+        "origin": finding.origin,
+    }
+
+
+def _decode(item: dict[str, Any]) -> Finding:
+    frame = item["frame"]
+    return Finding(
+        kind=item["kind"],
+        label=item["label"],
+        count=item["count"],
+        sql=item["sql"],
+        frame=None if frame is None else AppFrame(**frame),
+        entity=item["entity"],
+        uselist=item["uselist"],
+        origin=item["origin"],
+    )
 
 
 @pytest.fixture

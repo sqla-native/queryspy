@@ -74,11 +74,13 @@ explains, so nothing is reported twice.
 |---|---|
 | `lazy_load` | A relationship lazily loaded once per parent row |
 | `column_load` | A deferred column, or an attribute refreshed after commit, loaded per instance |
-| `repeated_statement` | The same statement executed N times — a `session.get()` loop, parents fetched one at a time, anything the ORM hooks cannot see |
+| `repeated_statement` | The same statement executed N times — a `session.get()` loop, parents fetched one at a time, a Core `connection.execute()` or `text()` query in a loop, anything the ORM hooks cannot see |
 
 The third matters more than it looks. A loop of `await session.get(User, uid)`
 is not an ORM lazy load at all — no relationship-load hook will ever fire for
-it — but it is still N round trips where one would do.
+it — but it is still N round trips where one would do. Statements that differ
+only in inlined literals (`WHERE id = 1`, `WHERE id = 2`) count as the same
+statement.
 
 ## Async
 
@@ -169,6 +171,10 @@ Requesting a report **collects without enforcing** — outcomes are unchanged
 unless you also gate. Adopting the report first and the gate second is usually
 the shorter path on a suite that has never been measured.
 
+Under pytest-xdist each worker hands its findings to the controller, which
+writes the report and the baseline once, from the whole run. If a worker
+crashes, the report is still written and the baseline is left unchanged.
+
 [CI guide →](https://sqla-native.github.io/queryspy/ci/)
 
 ## Adopting it on a codebase that already has N+1s
@@ -212,7 +218,7 @@ exception is never masked.
 | Option | Effect |
 |---|---|
 | `--queryspy-strict` | Fail any test that triggers an N+1 |
-| `queryspy_budget = 10` | Maximum statements per test |
+| `queryspy_budget = 10` | Maximum statements per test; a failure lists the statements in order |
 | `queryspy_fail_on = n_plus_one` | The ini equivalent of `--queryspy-strict` |
 | `queryspy_fail_on = lazy_load,column_load` | Fail only on the listed finding kinds |
 | `queryspy_capture_stacks = false` | Skip source attribution |

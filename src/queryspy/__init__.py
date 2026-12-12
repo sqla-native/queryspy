@@ -13,8 +13,8 @@ from __future__ import annotations
 
 from ._detect import DEFAULT_THRESHOLD, Finding, detect
 from ._frames import AppFrame
-from ._recorder import QueryRecord, Recorder, SlowStatement
-from ._report import render_finding, render_findings
+from ._recorder import ExecutedStatement, QueryRecord, Recorder, SlowStatement
+from ._report import render_finding, render_findings, render_statements
 from ._serialize import to_dict, to_json, to_sarif
 from .api import (
     NPlusOneError,
@@ -30,6 +30,7 @@ from .api import (
 __all__ = [
     "DEFAULT_THRESHOLD",
     "AppFrame",
+    "ExecutedStatement",
     "Finding",
     "NPlusOneError",
     "QueryCountError",
@@ -45,6 +46,7 @@ __all__ = [
     "record",
     "render_finding",
     "render_findings",
+    "render_statements",
     "to_dict",
     "to_json",
     "to_sarif",

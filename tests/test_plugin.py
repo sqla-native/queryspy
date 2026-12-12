@@ -240,6 +240,42 @@ def test_ini_budget_fails_an_over_budget_test(project: pytest.Pytester) -> None:
     result.stdout.fnmatch_lines(["*expected at most 2 queries, got 4*"])
 
 
+def test_budget_failure_lists_every_statement_and_its_line(project: pytest.Pytester) -> None:
+    project.makeini("[pytest]\nqueryspy_budget = 2\n")
+    write(project, "def test_offender(session):\n    n_plus_one(session)\n")
+    result = run(project)
+    result.stdout.fnmatch_lines(
+        [
+            "*expected at most 2 queries, got 4*",
+            "*4 statements, in order:*",
+            "*1. SELECT * FROM user*",
+            "*from *conftest.py:* in n_plus_one()*",
+            "*2-4. SELECT * FROM address* (3 times)*",
+            "*from *conftest.py:* in n_plus_one()*",
+        ]
+    )
+
+
+def test_marker_budget_failure_lists_statements(project: pytest.Pytester) -> None:
+    write(
+        project,
+        "import pytest\n\n"
+        "@pytest.mark.queryspy(max_queries=1)\n"
+        "def test_offender(session):\n    one_by_one(session)\n",
+    )
+    result = run(project)
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*3 statements, in order:*", "*1-3. SELECT * (3 times)*"])
+
+
+def test_budget_failure_without_stacks_lists_bare_statements(project: pytest.Pytester) -> None:
+    project.makeini("[pytest]\nqueryspy_budget = 2\nqueryspy_capture_stacks = false\n")
+    write(project, "def test_offender(session):\n    n_plus_one(session)\n")
+    result = run(project)
+    result.stdout.fnmatch_lines(["*4 statements, in order:*"])
+    assert " in n_plus_one()" not in result.stdout.str()
+
+
 def test_marker_budget_overrides_the_ini(project: pytest.Pytester) -> None:
     project.makeini("[pytest]\nqueryspy_budget = 2\n")
     write(

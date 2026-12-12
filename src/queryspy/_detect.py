@@ -9,11 +9,14 @@ explains so the same queries are never reported twice:
 
 The third exists because the first two structurally cannot see a loop of
 ``session.get()`` calls, or parents fetched one at a time: those are not ORM
-lazy loads at all, just a loop of ordinary queries.
+lazy loads at all, just a loop of ordinary queries. It groups statements by
+their text with literal values replaced by ``?`` (``normalize_literals``), so a
+loop that formats each id into the SQL is the same loop as one that binds it.
 """
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -25,7 +28,7 @@ if TYPE_CHECKING:
     from ._frames import AppFrame
     from ._recorder import QueryRecord
 
-__all__ = ["KINDS", "Finding", "detect"]
+__all__ = ["KINDS", "Finding", "detect", "normalize_literals"]
 
 KINDS = ("lazy_load", "column_load", "repeated_statement")
 """Every finding kind, in detector order: most precise first."""
@@ -33,6 +36,30 @@ KINDS = ("lazy_load", "column_load", "repeated_statement")
 DEFAULT_THRESHOLD = 2
 """Two identical round trips is already the N+1 shape - one per parent row. A
 higher default would let a two-item collection slip through unreported."""
+
+
+# One token at a time: a quoted identifier (kept as it is), a string literal, or
+# a number that is not part of a name or a bind parameter (``t1``, ``:id_1``).
+_LITERAL = re.compile(
+    r"""("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\])"""  # quoted identifier: keep
+    r"|'(?:[^']|'')*'"  # string literal
+    r"|(?<![\w:$@.])\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?![\w.])"  # number
+)
+
+
+def _keep_identifiers(match: re.Match[str]) -> str:
+    return match.group(1) or "?"
+
+
+def normalize_literals(sql: str) -> str:
+    """``sql`` with every string and numeric literal replaced by ``?``.
+
+    Values formatted into the text - ``text(f"... WHERE id = {i}")``, or
+    ``literal_binds`` - would otherwise make each statement of a loop unique.
+    Bound parameters are already placeholders and are left alone, as are
+    identifiers, quoted or not, that happen to contain digits.
+    """
+    return _LITERAL.sub(_keep_identifiers, sql)
 
 
 @dataclass(frozen=True)
@@ -104,6 +131,10 @@ def _column_key(record: QueryRecord) -> str | None:
     return record.entity or record.sql
 
 
+def _statement_key(record: QueryRecord) -> str:
+    return normalize_literals(record.sql)
+
+
 def detect(records: list[QueryRecord], *, threshold: int = DEFAULT_THRESHOLD) -> list[Finding]:
     """Return every problem visible in one recording window, worst first."""
     # Dropped before grouping, so an ignored block cannot even contribute to the
@@ -117,7 +148,7 @@ def detect(records: list[QueryRecord], *, threshold: int = DEFAULT_THRESHOLD) ->
 
     remaining = [i for i in everything if i not in claimed]
     findings += _collect(
-        records, remaining, "repeated_statement", lambda r: r.sql, threshold, claimed
+        records, remaining, "repeated_statement", _statement_key, threshold, claimed
     )
 
     findings.sort(key=lambda f: (-f.count, f.label))

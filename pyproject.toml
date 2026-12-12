@@ -69,6 +69,8 @@ dev = [
     "pymysql>=1.1",
     "aiomysql>=0.2",
     "cryptography>=42",
+    # The plugin's xdist hand-off is tested against real pytest-xdist sessions.
+    "pytest-xdist>=3.5",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -129,6 +131,9 @@ ignore_missing_imports = true
 [tool.mutmut]
 source_paths = ["src/queryspy"]
 pytest_add_cli_args_test_selection = ["tests"]
+# tests/test_docs.py holds docs/ci.md to the released version, and mutmut only
+# copies the source and the tests into its working tree unless told otherwise.
+also_copy = ["docs"]
 # The integration specs need databases and skip without them; a mutant is not
 # killed by a skip, so they only slow the run down.
 pytest_add_cli_args = ["-x", "-q", "--no-header", "-p", "no:cacheprovider"]

@@ -20,7 +20,7 @@ import sysconfig
 from dataclasses import dataclass
 from types import FrameType
 
-__all__ = ["AppFrame", "capture_app_frame"]
+__all__ = ["AppFrame", "capture_app_frame", "direct_caller"]
 
 # Walking the whole stack on every query is the single largest cost in the hot
 # path, so cap it. Real application stacks put the offending line well within
@@ -30,6 +30,23 @@ _MAX_DEPTH = 40
 _INSTALL_PATH_KEYS = frozenset({"stdlib", "platstdlib", "purelib", "platlib"})
 
 _ROOTS: tuple[str, ...] | None = None
+_PLUMBING: tuple[str, ...] | None = None
+_PLUMBING_VERDICTS: dict[str, bool] = {}
+"""Filename to "is plumbing", so each file pays for ``abspath`` once. The walk
+runs for every statement executed while a window is open, the ORM's included."""
+
+# The parts of SQLAlchemy a statement passes through between a call to
+# ``Connection.execute`` (or ``AsyncConnection.execute``) and the
+# ``before_execute`` event. Measured on 2.0 and 2.1; see ``direct_caller``.
+_PLUMBING_PATHS = (
+    os.path.join("engine", "base.py"),
+    os.path.join("engine", "events.py"),
+    "event" + os.sep,
+    "sql" + os.sep,
+    "util" + os.sep,
+    os.path.join("ext", "asyncio", "engine.py"),
+    os.path.join("ext", "asyncio", "result.py"),
+)
 
 
 @dataclass(frozen=True)
@@ -67,6 +84,16 @@ def _roots() -> tuple[str, ...]:
     if _ROOTS is None:
         _ROOTS = _library_roots()
     return _ROOTS
+
+
+def _plumbing() -> tuple[str, ...]:
+    global _PLUMBING
+    if _PLUMBING is None:
+        import sqlalchemy
+
+        sqlalchemy_root = os.path.dirname(os.path.abspath(sqlalchemy.__file__))
+        _PLUMBING = tuple(os.path.join(sqlalchemy_root, path) for path in _PLUMBING_PATHS)
+    return _PLUMBING
 
 
 def _is_library_frame(filename: str, roots: tuple[str, ...]) -> bool:
@@ -128,3 +155,78 @@ def capture_app_frame() -> AppFrame | None:
         if found is not None:
             return found
     return None
+
+
+def _is_plumbing(filename: str, plumbing: tuple[str, ...]) -> bool:
+    verdict = _PLUMBING_VERDICTS.get(filename)
+    if verdict is None:
+        verdict = os.path.abspath(filename).startswith(plumbing)
+        _PLUMBING_VERDICTS[filename] = verdict
+    return verdict
+
+
+_LIBRARY_VERDICTS: dict[str, bool] = {}
+
+
+def _is_library_cached(filename: str) -> bool:
+    verdict = _LIBRARY_VERDICTS.get(filename)
+    if verdict is None:
+        verdict = _is_library_frame(filename, _roots())
+        _LIBRARY_VERDICTS[filename] = verdict
+    return verdict
+
+
+def _first_caller(frame: FrameType | None, plumbing: tuple[str, ...]) -> FrameType | None:
+    """The first frame past the execution plumbing at or above ``frame``.
+
+    Two steps: climb until the plumbing starts, then past its end. The first
+    step skips whatever sits between the event and SQLAlchemy - this listener,
+    and any wrapper around it (a decorator, a coverage or mutation-testing
+    trampoline) - so that none of it is mistaken for the caller.
+    """
+    depth = 0
+    entered = False
+    while frame is not None and depth < _MAX_DEPTH:
+        inside = _is_plumbing(frame.f_code.co_filename, plumbing)
+        if entered and not inside:
+            return frame
+        entered = entered or inside
+        frame = frame.f_back
+        depth += 1
+    return None
+
+
+def direct_caller() -> tuple[bool, AppFrame | None]:
+    """Who called ``Connection.execute`` for the statement being executed.
+
+    Returns ``(True, frame)`` when the caller is the application's own code, and
+    ``(False, None)`` when it is anything else: the ORM, which reports through
+    its own event; a dialect reflecting a table; a migration tool; a library
+    wrapping SQLAlchemy. Only the first case is a statement the user wrote, and
+    only it may be reported - the rest would be false positives.
+
+    Called from a ``before_execute`` listener. The walk skips the frames between
+    ``Connection.execute`` and the event and decides on the first frame past
+    them. An async call runs that path in a spawned greenlet whose stack ends at
+    the spawn, so the walk carries on from the parent greenlet's frame, where
+    ``AsyncConnection.execute`` and then its caller are.
+    """
+    plumbing = _plumbing()
+    caller = _first_caller(sys._getframe(1), plumbing)
+    if caller is None:
+        # Only an async call ends here: hop to the greenlets that spawned it.
+        caller = next(
+            (
+                found
+                for found in map(lambda f: _first_caller(f, plumbing), _greenlet_frames())
+                if found is not None
+            ),
+            None,
+        )
+    if caller is None or _is_library_cached(caller.f_code.co_filename):
+        return False, None
+    return True, AppFrame(
+        filename=caller.f_code.co_filename,
+        lineno=caller.f_lineno,
+        function=caller.f_code.co_name,
+    )

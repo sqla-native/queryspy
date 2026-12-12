@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from ._detect import DEFAULT_THRESHOLD
 from ._recorder import Recorder, _resolve_session, pop_ignore, push_ignore, start, stop
-from ._report import render_findings, render_timing
+from ._report import render_findings, render_statements, render_timing
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -47,16 +47,20 @@ def record(
     *,
     session: Session | AsyncSession | None = None,
     capture_stacks: bool = True,
+    keep_statements: bool = False,
 ) -> Iterator[Recorder]:
     """Record every statement issued inside the block.
 
     ``session`` narrows ORM-level records to one session; the raw query count
     stays process-wide for the duration of the block. ``capture_stacks=False``
     skips app-frame attribution, which is the main per-query cost.
+    ``keep_statements=True`` also keeps every statement that reached the driver,
+    with its source line, in ``Recorder.statements``.
     """
     recorder = Recorder(
         capture_stacks=capture_stacks,
         session_filter=_resolve_session(session),
+        keep_statements=keep_statements,
     )
     start(recorder)
     try:
@@ -106,7 +110,7 @@ def assert_num_queries(
     Counts every statement that reached the driver, flushes included - the same
     thing Django's ``assertNumQueries`` counts.
     """
-    with record(session=session) as recorder:
+    with record(session=session, keep_statements=True) as recorder:
         yield recorder
     if recorder.query_count != expected:
         raise QueryCountError(
@@ -122,7 +126,7 @@ def assert_max_queries(
     session: Session | AsyncSession | None = None,
 ) -> Iterator[Recorder]:
     """Assert the block issues no more than ``limit`` statements."""
-    with record(session=session) as recorder:
+    with record(session=session, keep_statements=True) as recorder:
         yield recorder
     if recorder.query_count > limit:
         raise QueryCountError(
@@ -152,6 +156,8 @@ def _y(count: int) -> str:
 def _detail(recorder: Recorder) -> str:
     """Everything useful we already know, appended to a count failure."""
     parts = [render_timing(recorder.db_duration_ms, recorder.slowest)]
+    if recorder.statements:
+        parts.append(render_statements(recorder.statements))
     findings = recorder.findings()
     if findings:
         parts.append(render_findings(findings))

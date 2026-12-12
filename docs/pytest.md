@@ -107,6 +107,34 @@ quietly turn the gate off.
     actually reported. Doing it eagerly, as queryspy did before 0.3, was roughly
     half of all recording overhead on its own.
 
+## Budget failures
+
+A test over its budget lists the statements it counted, in order, with the line
+that ran each one. A run of the same statement from the same line is folded into
+one entry, which is usually the loop to fix:
+
+```text
+QueryCountError: expected at most 2 queries, got 4
+
+4 statements, in order:
+  1. SELECT user.id, user.name FROM user
+     from tests/test_users.py:12 in test_list_users()
+  2-4. SELECT address.id, address.email FROM address WHERE ? = address.user_id (3 times)
+     from app/users.py:31 in list_users()
+```
+
+With `queryspy_capture_stacks = false` the list keeps the statements and drops
+the lines.
+
+## pytest-xdist
+
+Under `pytest -n`, each worker enforces budgets and the N+1 gate for its own
+tests, and hands its findings to the controller when it finishes. The report and
+the baseline are written once, by the controller, from the whole run - the same
+files a run without xdist writes. If a worker crashes, the report is still
+written, the baseline is left unchanged, and the output names the worker, since
+a run missing part of the suite must not prune baseline entries.
+
 ## Reports
 
 ```bash

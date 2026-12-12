@@ -188,6 +188,34 @@ hit the identity map, so only one finding was produced. Sorting a one-element
 list cannot fail, so the test passed against the mutant and proved nothing. A
 test written for a survivor is not a kill until you have watched it fail.
 
+### The 2026-12-12 audit (0.7 changes)
+
+Scoped to `_detect`, `_frames`, `_report` and `pytest_plugin`: 663 killed,
+187 survived, 1 timeout. Nothing survived in `_detect`, the xdist hand-over
+(`_encode`, `_decode`, `pytest_testnodedown`) or `render_statements`.
+
+Two lessons from it:
+
+- **mutmut maps each function to the tests that called it during its stats
+  run, so a module-level cache hides tests from it.** `_frames` caches its
+  plumbing and library verdicts per file; only the first test to fill the cache
+  was mapped to `_plumbing`, `_is_plumbing` and `_is_library_cached`, and their
+  mutants "survived" against that one test. Applied by hand, every one of them
+  fails the plain suite. The one real gap there, a cache that stops caching, is
+  now pinned by `test_frame_verdicts_are_cached`.
+- **The real xdist tests skip under mutmut** (`MUTANT_UNDER_TEST`), because
+  their workers inherit mutmut's environment. Mutants in the lost-worker branch
+  of `pytest_sessionfinish` therefore survive the mutmut run regardless, and
+  were checked by hand against the plain suite instead. Three survived there
+  too: the note's wording, its list of workers, and the report's root. They are
+  now pinned.
+
+`_first_caller` gained exact tests on synthetic frame chains, including the
+depth cap at its boundary. The remaining survivors are in code this release did
+not change: `_library_roots`, `_walk` and `_greenlet_frames` (the same
+cache-mapping effect, through `_roots`), help strings in `pytest_addoption`, and
+`_report` formatting.
+
 ## Benchmarks
 
 ```bash
