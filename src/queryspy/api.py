@@ -48,6 +48,7 @@ def record(
     session: Session | AsyncSession | None = None,
     capture_stacks: bool = True,
     keep_statements: bool = False,
+    orm_only: bool = False,
 ) -> Iterator[Recorder]:
     """Record every statement issued inside the block.
 
@@ -55,12 +56,16 @@ def record(
     stays process-wide for the duration of the block. ``capture_stacks=False``
     skips app-frame attribution, which is the main per-query cost.
     ``keep_statements=True`` also keeps every statement that reached the driver,
-    with its source line, in ``Recorder.statements``.
+    with its source line, in ``Recorder.statements``. ``orm_only=True`` keeps
+    the scope before 0.7: only statements the ORM runs as ``SELECT`` are
+    recorded, so loops of Core statements and ``text()`` reads go unreported.
+    The query count still covers everything.
     """
     recorder = Recorder(
         capture_stacks=capture_stacks,
         session_filter=_resolve_session(session),
         keep_statements=keep_statements,
+        orm_only=orm_only,
     )
     start(recorder)
     try:

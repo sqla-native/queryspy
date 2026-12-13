@@ -39,10 +39,18 @@ Identity is `(kind, label, file, function)`. Three things are deliberately
 | Count | A bigger fixture turns 11 queries into 14. Same bug |
 | Which test found it | Findings are attributed to the ORM call site, so two tests exercising the same helper are one entry |
 | Column aliases in the SQL | SQLAlchemy 2.0 renders `SELECT project.id AS project_id`; 2.1 renders `SELECT project.id`. Labels are compared with every `AS <alias>` removed, so a baseline recorded on one version gates a suite on the other, and a file written before 0.5 still matches |
+| The selected columns | Adding a column to a model renames every `SELECT` on its table. A `repeated_statement` is known by its shape: the outermost select list becomes `...`, with `DISTINCT` kept (`SELECT ... FROM project WHERE project.id = :pk_1`). A new `WHERE`, join, `DISTINCT` or call site is still a new entry |
+| Schemas | The engine decides them: a model can render `billing.invoice` on Postgres and `invoice` on SQLite. Schema qualifiers are dropped from a statement's label, so a baseline recorded on one gates the other |
+| Literal values | `text(f"... WHERE id = {i}")` is one finding however many values it runs with, so a value written into the SQL is compared as `?` |
 
-That last one has a consequence worth being explicit about: **adding a test that
-touches known-bad code is not a regression** and will not fail the build.
-Changing the code so a *new* place has the problem is, and does.
+Files written by an earlier version are read the same way, so upgrading never
+turns a baseline into new findings: the labels are reshaped as they load, and
+the next `--queryspy-baseline-update` writes them in the new form.
+
+Excluding which test found a finding has a consequence worth being explicit
+about: **adding a test that touches known-bad code is not a regression** and
+will not fail the build. Changing the code so a *new* place has the problem is,
+and does.
 
 ## Pruning as you fix things
 

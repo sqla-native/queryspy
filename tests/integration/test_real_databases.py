@@ -323,3 +323,44 @@ async def test_async_core_loop_is_detected(backend: tuple[str, str, str]) -> Non
         await engine.dispose()
         Base.metadata.drop_all(sync_engine)
         sync_engine.dispose()
+
+
+# ------------------------------------------------------ probes and orm_only (0.8)
+
+_PROBES = {
+    "postgresql": ["SELECT 1", "SELECT now()", "SELECT 'x'::text", "SELECT pg_backend_pid()"],
+    "mysql": ["SELECT 1", "SELECT 1 FROM DUAL", "SELECT NOW()", "SELECT CONNECTION_ID()"],
+}
+
+
+def test_a_repeated_probe_is_not_a_repeat(backend: tuple[str, str, str], engine: Engine) -> None:
+    """Each dialect's own pings, clocks and session checks."""
+    from sqlalchemy import func
+
+    with engine.connect() as conn, record() as spy:
+        for _ in range(3):
+            for sql in _PROBES[backend[0]]:
+                conn.execute(text(sql)).all()
+            conn.execute(select(func.now())).all()
+            conn.execute(select(1)).all()
+    assert spy.findings() == []
+
+
+def test_a_function_called_once_per_item_is_a_repeat(engine: Engine) -> None:
+    from sqlalchemy import func
+
+    with engine.connect() as conn, record() as spy:
+        for value in (-1, -2, -3):
+            conn.execute(select(func.abs(value))).all()
+    assert [(f.kind, f.count) for f in spy.findings()] == [("repeated_statement", 3)]
+
+
+def test_orm_only_reports_orm_loops_and_nothing_else(engine: Engine, session: Session) -> None:
+    table = User.__table__
+    with engine.connect() as conn, record(orm_only=True) as spy:
+        for user_id in (1, 2, 3):
+            conn.execute(select(table).where(table.c.id == user_id)).all()
+            session.execute(text(f"SELECT name FROM queryspy_user WHERE id = {user_id}")).all()
+            session.get(User, user_id)
+    assert [(f.kind, f.count) for f in spy.findings()] == [("repeated_statement", 3)]
+    assert spy.core_records == []

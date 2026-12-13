@@ -145,7 +145,7 @@ def test_identity_is_the_same_on_sqlalchemy_2_0_and_2_1() -> None:
     on_20 = entry_for(finding(kind="repeated_statement", label=_SQLA_20), root="/repo")
     on_21 = entry_for(finding(kind="repeated_statement", label=_SQLA_21), root="/repo")
     assert on_20 == on_21
-    assert on_20.label == _SQLA_21
+    assert on_20.label == "SELECT ... FROM project WHERE project.id = :pk_1"
 
 
 def test_a_baseline_written_on_2_0_gates_a_run_on_2_1(tmp_path: Path) -> None:

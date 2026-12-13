@@ -4,6 +4,38 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-13
+
+### Changed
+
+- **A repeated statement is known to a baseline by its shape.** Adding a column
+  to a model renamed every `SELECT` on its table, so the baseline read as all
+  new after a migration and had to be rewritten, which hides whether anything
+  really changed. A `repeated_statement` entry now has its outermost select
+  list collapsed to `...` (`DISTINCT` kept) and its schema qualifiers dropped,
+  so a new column, or a schema one engine renders and another does not, keeps
+  the entry. A new `WHERE`, join, `DISTINCT` or call site is still new. Files
+  written by earlier versions are reshaped as they load and keep matching; the
+  next `--queryspy-baseline-update` writes the new labels.
+
+### Fixed
+
+- **A repeated probe is no longer reported.** 0.7 began recording statements
+  sent straight to a `Connection` and `text()` reads, and with them the
+  `SELECT 1` a test repeats to check a lock or a connection. A statement with
+  no `FROM` and no bound parameter (`SELECT 1`, `SELECT now()`,
+  `SELECT 1 FROM DUAL`) reads no table and does not depend on an item, so it
+  cannot be one query per item. A function called with a parameter still
+  counts. Checked on SQLite, Postgres and MySQL.
+
+### Added
+
+- **`queryspy_orm_only = true`** (and `record(orm_only=True)`) keeps the
+  detection scope before 0.7: only statements the ORM runs as a `SELECT` are
+  recorded, so loops of Core statements and `text()` reads are not reported. A
+  suite can upgrade without new findings and turn the wider detection on later.
+  Query counts and budgets still cover every statement.
+
 ## [0.7.0] - 2026-12-12
 
 ### Fixed
@@ -352,6 +384,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.8.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.8.0
 [0.7.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.7.0
 [0.6.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.6.0
 [0.5.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.5.1

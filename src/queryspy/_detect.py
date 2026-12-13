@@ -12,6 +12,11 @@ The third exists because the first two structurally cannot see a loop of
 lazy loads at all, just a loop of ordinary queries. It groups statements by
 their text with literal values replaced by ``?`` (``normalize_literals``), so a
 loop that formats each id into the SQL is the same loop as one that binds it.
+
+A probe is left out of it: a statement with no ``FROM`` and no bound parameter,
+such as ``SELECT 1`` or ``SELECT now()``. Nothing in it depends on an item, so
+running it again is a ping, a clock read or a lock check, never one query per
+item (``is_probe``).
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ if TYPE_CHECKING:
     from ._frames import AppFrame
     from ._recorder import QueryRecord
 
-__all__ = ["KINDS", "Finding", "detect", "normalize_literals"]
+__all__ = ["KINDS", "Finding", "detect", "is_probe", "normalize_literals"]
 
 KINDS = ("lazy_load", "column_load", "repeated_statement")
 """Every finding kind, in detector order: most precise first."""
@@ -45,6 +50,27 @@ _LITERAL = re.compile(
     r"|'(?:[^']|'')*'"  # string literal
     r"|(?<![\w:$@.])\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?![\w.])"  # number
 )
+
+
+# Quoted text, so a FROM inside a string or a quoted name is not a clause.
+_QUOTED = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]""")
+# FROM as a keyword. Oracle's and MySQL's DUAL is a stand-in that reads nothing.
+_FROM = re.compile(r"\bFROM\b(?!\s+DUAL\b)", re.IGNORECASE)
+# A bound parameter: ``:name``, as ``text()`` finds it (so a ``::`` cast is
+# not one, and one inside a string is), or an expanding IN list.
+_PARAMETER = re.compile(r"(?<![:\w\\]):\w+(?!:)|__\[POSTCOMPILE_")
+
+
+def is_probe(sql: str) -> bool:
+    """Whether ``sql`` reads no table and takes no parameter.
+
+    Such a statement returns the same thing however often it runs, so a loop of
+    it cannot be one query per item. A function called with a parameter is not
+    a probe: ``SELECT balance(:account)`` per account is a round trip per item.
+    """
+    if _PARAMETER.search(sql):
+        return False
+    return _FROM.search(_QUOTED.sub("", sql)) is None
 
 
 def _keep_identifiers(match: re.Match[str]) -> str:
@@ -131,8 +157,9 @@ def _column_key(record: QueryRecord) -> str | None:
     return record.entity or record.sql
 
 
-def _statement_key(record: QueryRecord) -> str:
-    return normalize_literals(record.sql)
+def _statement_key(record: QueryRecord) -> str | None:
+    sql = record.sql
+    return None if is_probe(sql) else normalize_literals(sql)
 
 
 def detect(records: list[QueryRecord], *, threshold: int = DEFAULT_THRESHOLD) -> list[Finding]:

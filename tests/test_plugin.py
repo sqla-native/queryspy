@@ -469,3 +469,39 @@ def test_baseline_does_not_suppress_budget_failures(project: pytest.Pytester) ->
 
     project.makeini("[pytest]\nqueryspy_budget = 2\n")
     run(project, "--queryspy-baseline=qs.json").assert_outcomes(failed=1)
+
+
+_CORE_LOOP = (
+    "from sqlalchemy import text\n\n"
+    "def test_core(session):\n"
+    "    conn = session.connection()\n"
+    "    for i in (1, 2, 3):\n"
+    "        conn.execute(text('SELECT name FROM user WHERE id = :i'), {'i': i}).all()\n"
+)
+
+
+def test_a_core_loop_fails_strict_by_default(project: pytest.Pytester) -> None:
+    write(project, _CORE_LOOP)
+    run(project, "--queryspy-strict").assert_outcomes(failed=1)
+
+
+def test_ini_orm_only_keeps_the_scope_before_0_7(project: pytest.Pytester) -> None:
+    project.makeini("[pytest]\nqueryspy_orm_only = true\n")
+    write(project, _CORE_LOOP + "\n\ndef test_orm(session):\n    one_by_one(session)\n")
+    result = run(project, "--queryspy-strict")
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(["FAILED *::test_orm*"])
+
+
+def test_the_fixture_follows_orm_only(project: pytest.Pytester) -> None:
+    project.makeini("[pytest]\nqueryspy_orm_only = true\n")
+    write(
+        project,
+        "from sqlalchemy import text\n\n"
+        "def test_fixture(session, queryspy):\n"
+        "    conn = session.connection()\n"
+        "    for i in (1, 2, 3):\n"
+        "        conn.execute(text('SELECT name FROM user WHERE id = :i'), {'i': i}).all()\n"
+        "    assert queryspy.findings() == []\n",
+    )
+    run(project).assert_outcomes(passed=1)
