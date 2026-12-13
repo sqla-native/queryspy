@@ -197,6 +197,7 @@ jobs:
       - run: uv pip install --system -r examples/requirements.txt "sqlalchemy[asyncio]>=2.0,<2.1"
       - name: Examples under the strict gate
         run: |
+          set -o pipefail
           python -c "import sqlalchemy; assert sqlalchemy.__version__.startswith('2.0.'), sqlalchemy.__version__"
           pytest examples -q --queryspy-strict \
             --queryspy-baseline=examples/queryspy-baseline.json | tee examples-gate.log
@@ -227,6 +228,32 @@ jobs:
       # found and shows up as a stale entry.
       - name: Examples under the strict gate
         run: |
+          set -o pipefail
+          pytest examples -q --queryspy-strict \
+            --queryspy-baseline=examples/queryspy-baseline.json | tee examples-gate.log
+          if grep -q "no longer occur" examples-gate.log; then
+            echo "::error::a baselined finding stopped occurring - detection may have regressed"
+            exit 1
+          fi
+
+  examples-oldest-python:
+    name: Examples (Python 3.11)
+    runs-on: ubuntu-latest
+    # The baseline above was recorded on a newer Python. 3.11 runs list, dict and
+    # set comprehensions in frames of their own, which once named a finding
+    # "<listcomp>" there and nowhere else; this keeps baseline identity proven
+    # on the oldest supported version.
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: uv pip install --system -e . --group dev
+      - run: uv pip install --system -r examples/requirements.txt
+      - name: Examples under the strict gate
+        run: |
+          set -o pipefail
           pytest examples -q --queryspy-strict \
             --queryspy-baseline=examples/queryspy-baseline.json | tee examples-gate.log
           if grep -q "no longer occur" examples-gate.log; then
