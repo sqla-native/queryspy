@@ -96,7 +96,10 @@ why it rotted, and it is the first rule below.
   therefore compares labels with every `AS <alias>` removed
   (`canonical_label` in `_baseline.py`), on both the finding and the file side,
   so old files keep matching. Detection itself keys on the rendered text within
-  one run, where the version cannot change.
+  one run, where the version cannot change. For the same reason a
+  `repeated_statement` entry is known by its shape (`statement_shape`): the
+  outermost select list collapsed and schemas dropped, since a migration adding
+  a column, or an engine rendering a schema, does not make it another query.
 
 ### 2. A false positive is worse than a missed detection
 
@@ -106,8 +109,9 @@ same weight as the detection suite, and both are release gates.
 
 Every one of these must stay silent: a single query, `selectinload`,
 `subqueryload`, `joinedload`, `undefer`, a relationship configured
-`lazy="selectin"` loaded over a batch of parents, bulk inserts, and autoflush
-INSERTs preceding a SELECT.
+`lazy="selectin"` loaded over a batch of parents, bulk inserts, autoflush
+INSERTs preceding a SELECT, and a repeated probe: a statement with no `FROM`
+and no bound parameter, such as `SELECT 1`, which cannot depend on an item.
 
 When in doubt, do not report. A missed N+1 costs the user some latency; a false
 alarm costs the library its credibility.
@@ -144,9 +148,10 @@ the one ecosystem that already has working tools.
 - `Recorder.findings(threshold=...)` / `Recorder.query_count`.
 - pytest: the `queryspy` fixture, `@pytest.mark.queryspy(...)`,
   `--queryspy-strict`, and the `queryspy_budget` / `queryspy_fail_on` /
-  `queryspy_capture_stacks` ini options. `queryspy_fail_on` (and the marker's
-  `fail_on=`) takes `none`, `n_plus_one`, or a list of finding kinds; an
-  unknown name must fail loudly rather than gate nothing.
+  `queryspy_capture_stacks` / `queryspy_orm_only` ini options.
+  `queryspy_fail_on` (and the marker's `fail_on=`) takes `none`, `n_plus_one`,
+  or a list of finding kinds; an unknown name must fail loudly rather than gate
+  nothing.
 
 All assertion failures subclass `AssertionError` so pytest renders them like a
 failed `assert`. A failing test body must never be masked by a queryspy

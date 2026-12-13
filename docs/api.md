@@ -14,8 +14,9 @@ from queryspy import (
 ```
 
 Each accepts an optional `session=` to narrow ORM-level records to one session.
-`record()` also accepts `capture_stacks=False`. `no_n_plus_one()` accepts
-`threshold=`.
+`record()` also accepts `capture_stacks=False`, `keep_statements=True` and
+`orm_only=True`, which records only what the ORM runs as a `SELECT`, as before
+0.7. `no_n_plus_one()` accepts `threshold=`.
 
 ## Recorder
 

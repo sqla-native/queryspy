@@ -222,6 +222,7 @@ exception is never masked.
 | `queryspy_fail_on = n_plus_one` | The ini equivalent of `--queryspy-strict` |
 | `queryspy_fail_on = lazy_load,column_load` | Fail only on the listed finding kinds |
 | `queryspy_capture_stacks = false` | Skip source attribution |
+| `queryspy_orm_only = true` | Report only ORM loops, as before 0.7 |
 | `queryspy` fixture | A live recorder, for tests that want to inspect queries themselves |
 
 ## Why not nplusone?

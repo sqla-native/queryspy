@@ -22,6 +22,15 @@ Literal values are replaced by ``?`` on both sides too. Since 0.7 a
 each value into its SQL is one finding rather than one per value; normalizing
 the file side as well keeps a baseline written by 0.6 matching.
 
+**A repeated statement is known by its shape.** Adding a column to a model
+renames every ``SELECT`` on its table, which read as a baseline full of new
+findings after every migration. Since 0.8 the outermost select list is collapsed
+to ``...`` (``DISTINCT`` kept) and schema qualifiers are dropped, so a new column,
+or a schema one engine renders and another does not, keeps the entry, while a
+new ``WHERE``, join, ``DISTINCT`` or call site is still new. The label stays
+readable SQL, so a baseline diff still says what changed. Files written before
+0.8 are reshaped as they are read.
+
 **It also excludes which test found it.** Findings are attributed to the ORM
 call site, so two tests exercising the same helper produce one entry, not two.
 That is the intent: a baseline tracks code locations that have a problem, not
@@ -41,7 +50,16 @@ from typing import Any
 
 from ._detect import Finding, normalize_literals
 
-__all__ = ["BaselineEntry", "canonical_label", "entry_for", "load", "save", "split", "stale"]
+__all__ = [
+    "BaselineEntry",
+    "canonical_label",
+    "entry_for",
+    "load",
+    "save",
+    "split",
+    "stale",
+    "statement_shape",
+]
 
 # `AS` followed by one identifier, bare or quoted the way the dialects quote
 # them: "double", `backtick` or [bracket].
@@ -55,6 +73,63 @@ def canonical_label(label: str) -> str:
     ``SELECT project.id AS project_id`` where 2.1 writes ``SELECT project.id``.
     """
     return normalize_literals(_ALIAS.sub("", label))
+
+
+# A name as the dialects write one: bare, "double", `backtick` or [bracket].
+_NAME = r'(?:"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|\w+)'
+_SELECT_HEAD = re.compile(r"(SELECT)\b(\s+DISTINCT\b)?", re.IGNORECASE)
+# What decides where the select list ends: quoted text is skipped, parentheses
+# nest, and the first FROM outside them ends it.
+_LIST_TOKENS = re.compile(
+    r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|\(|\)|\bFROM\b""", re.IGNORECASE
+)
+# A schema on a column, ``s.t.c``: the first of three names. Not on a name that
+# continues a dotted chain, or that sits inside a quoted one.
+_SCHEMA_ON_COLUMN = re.compile(rf"(?<![\w.\"`\]]){_NAME}\.(?={_NAME}\.{_NAME})")
+# A schema on a table, ``FROM s.t``: the first of two names after FROM or JOIN.
+_SCHEMA_ON_TABLE = re.compile(rf"\b(FROM|JOIN)(\s+){_NAME}\.(?={_NAME})", re.IGNORECASE)
+
+
+def _top_level_from(sql: str, start: int) -> int | None:
+    depth = 0
+    for match in _LIST_TOKENS.finditer(sql, start):
+        token = match.group()
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+        elif depth == 0 and token.upper() == "FROM":
+            return match.start()
+    return None
+
+
+def _collapse_select_list(sql: str) -> str:
+    head = _SELECT_HEAD.match(sql)
+    if head is None:
+        return sql
+    end = _top_level_from(sql, head.end())
+    if end is None:
+        return sql
+    return f"{head.group(1)}{head.group(2) or ''} ... {sql[end:]}"
+
+
+def statement_shape(sql: str) -> str:
+    """``sql`` with its outermost select list collapsed to ``...`` and its
+    schemas dropped: what a repeated statement is known by across runs.
+
+    The columns change when a model gains one, and the schema is the engine's
+    to decide; neither makes the statement a different query. A statement that
+    does not start with ``SELECT`` keeps its text, schemas aside.
+    """
+    shape = _collapse_select_list(sql)
+    return _SCHEMA_ON_TABLE.sub(r"\1\2", _SCHEMA_ON_COLUMN.sub("", shape))
+
+
+def _identity_label(kind: str, label: str) -> str:
+    """The label a baseline compares. Only a statement is reshaped: a lazy or
+    column load is named by its model or relationship path, not by SQL."""
+    label = canonical_label(label)
+    return statement_shape(label) if kind == "repeated_statement" else label
 
 
 @dataclass(frozen=True)
@@ -93,7 +168,7 @@ def entry_for(finding: Finding, *, root: str | None = None) -> BaselineEntry:
     frame = finding.frame
     return BaselineEntry(
         kind=finding.kind,
-        label=canonical_label(finding.label),
+        label=_identity_label(finding.kind, finding.label),
         file=None if frame is None else _relative(frame.filename, root),
         function=None if frame is None else frame.function,
     )
@@ -103,7 +178,8 @@ def load(path: Path) -> set[BaselineEntry]:
     """Read a baseline file. A missing file is an empty baseline, not an error.
 
     Labels are canonicalized on the way in, so a file written with SQLAlchemy
-    2.0's aliases still matches.
+    2.0's aliases, or before statements were known by their shape, still
+    matches.
     """
     if not path.exists():
         return set()
@@ -111,7 +187,7 @@ def load(path: Path) -> set[BaselineEntry]:
     return {
         BaselineEntry(
             kind=item["kind"],
-            label=canonical_label(item["label"]),
+            label=_identity_label(item["kind"], item["label"]),
             file=item.get("file"),
             function=item.get("function"),
         )

@@ -82,6 +82,19 @@ statements a dialect runs to check a table exists or to reflect it, and the
 ones the ORM or another library runs for you, are not yours and are never
 reported.
 
+A probe is never a repeat: a statement with no `FROM` and no bound parameter,
+such as `SELECT 1`, `SELECT now()` or MySQL's `SELECT 1 FROM DUAL`. Nothing in
+it depends on an item, so running it again in a test is a ping, a clock read
+or a lock check, not one query per item. A function called with a parameter is
+not a probe, so `SELECT balance(:account_id)` once per account is still
+reported. A constant written with `literal()` renders as a parameter; write
+`select(1)` or `text("SELECT 1")` for a probe.
+
+Suites that adopted queryspy before 0.7 and are not ready for the Core and
+`text()` loops yet can keep the old scope with `queryspy_orm_only = true` (or
+`record(orm_only=True)`): only statements the ORM runs as a `SELECT` are
+recorded. The query count and budgets still cover every statement.
+
 ## What it will not flag
 
 A tool that flags correct code gets uninstalled the same day, so the
@@ -98,6 +111,7 @@ these produce a finding:
 - autoflush INSERTs preceding a SELECT
 - `metadata.create_all()`, `drop_all()` and reflection inside a test
 - statements that differ in shape, not only in their values
+- a probe repeated: `SELECT 1`, `SELECT now()`, a lock or session check
 
 !!! warning "Why `is_relationship_load` is not the signal"
 

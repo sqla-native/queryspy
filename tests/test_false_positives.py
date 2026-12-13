@@ -185,3 +185,46 @@ def test_a_library_calling_execute_is_not_the_application(engine: object) -> Non
             lookup(conn, select, User.__table__, user_id)  # type: ignore[operator]
     assert spy.core_records == []
     assert spy.findings() == []
+
+
+# A probe reads no table and takes no parameter, so it returns the same thing
+# however often it runs: a ping, a clock, a lock check. It cannot be one query
+# per item, because nothing in it depends on an item.
+PROBES = [
+    pytest.param(lambda: __import__("sqlalchemy").text("SELECT 1"), id="text-select-1"),
+    pytest.param(lambda: __import__("sqlalchemy").text("select 1"), id="lowercase"),
+    pytest.param(lambda: select(1), id="select-1"),
+    pytest.param(lambda: select(__import__("sqlalchemy").func.current_timestamp()), id="clock"),
+    pytest.param(
+        lambda: __import__("sqlalchemy").text("SELECT 'from user'"),
+        id="from-inside-a-string",
+    ),
+]
+
+
+@pytest.mark.parametrize("probe", PROBES)
+def test_a_repeated_probe_on_a_connection_is_not_a_repeat(engine: object, probe: object) -> None:
+    with engine.connect() as conn, record() as spy:  # type: ignore[attr-defined]
+        for _ in range(3):
+            conn.execute(probe()).all()  # type: ignore[operator]
+    assert spy.findings() == []
+
+
+@pytest.mark.parametrize("probe", PROBES)
+def test_a_repeated_probe_through_a_session_is_not_a_repeat(
+    session: Session, probe: object
+) -> None:
+    with record() as spy:
+        for _ in range(3):
+            session.execute(probe()).all()  # type: ignore[operator]
+    assert spy.findings() == []
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_probe_on_an_async_session_is_not_a_repeat(async_session: object) -> None:
+    from sqlalchemy import text
+
+    with record() as spy:
+        for _ in range(3):
+            await async_session.execute(text("SELECT 1"))  # type: ignore[attr-defined]
+    assert spy.findings() == []

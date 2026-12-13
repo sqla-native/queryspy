@@ -278,3 +278,104 @@ def test_core_writes_are_not_recorded(engine: Engine) -> None:
     assert spy.core_records == []
     assert spy.findings() == []
     assert spy.query_count == 6
+
+
+# ------------------------------------------------- probes and what is not one
+
+
+def test_a_function_called_once_per_item_is_still_a_repeat(engine: Engine) -> None:
+    """No table, but a parameter: the statement depends on the item, so a loop
+    of it is one round trip per item, the way a stored function per row is."""
+    from sqlalchemy import func
+
+    with engine.connect() as conn, record() as spy:
+        for value in (-1, -2, -3):
+            conn.execute(select(func.abs(value))).all()
+            conn.execute(text("SELECT abs(:v)"), {"v": value}).all()
+    assert _summary(spy) == [("repeated_statement", 3), ("repeated_statement", 3)]
+
+
+def test_a_constant_read_of_a_table_is_still_a_repeat(engine: Engine) -> None:
+    """No parameter, but a table: it reads rows, so it is not a probe."""
+    with engine.connect() as conn, record() as spy:
+        for _ in range(3):
+            conn.execute(text("SELECT (SELECT count(*) FROM user)")).all()
+            conn.execute(select(USERS.c.name)).all()
+    assert _summary(spy) == [("repeated_statement", 3), ("repeated_statement", 3)]
+
+
+def test_an_in_list_is_a_parameter(engine: Engine) -> None:
+    with engine.connect() as conn, record() as spy:
+        for ids in ([1], [2], [3]):
+            conn.execute(select(literal(1)).where(literal(1).in_(ids))).all()
+    assert _summary(spy) == [("repeated_statement", 3)]
+
+
+@pytest.mark.parametrize(
+    ("sql", "probe"),
+    [
+        ("SELECT 1", True),
+        ("SELECT now() AS now_1", True),
+        ("SELECT 1 FROM DUAL", True),
+        ("select 1 from dual", True),
+        ("SELECT 'a::b'::text", True),
+        ("SELECT 'at :x'", False),
+        ('SELECT 1 AS "from"', True),
+        ("SELECT `from`", True),
+        ("SELECT [from]", True),
+        ("SELECT f(:x) AS f_1", False),
+        ("SELECT 1 FROM t", False),
+        ("SELECT 1 FROM DUALITY", False),
+        ("SELECT x FROM t WHERE id IN (__[POSTCOMPILE_id_1])", False),
+        ("SELECT 1 WHERE 1 IN (__[POSTCOMPILE_x])", False),
+        ("SELECT EXTRACT(year FROM now())", False),
+    ],
+)
+def test_what_counts_as_a_probe(sql: str, probe: bool) -> None:
+    """A probe has no FROM, Oracle's and MySQL's DUAL aside, and no bound
+    parameter. FROM inside quotes does not count, and FROM anywhere else does,
+    even inside EXTRACT: when in doubt, it stays reported. A ``:name`` counts
+    even inside a string, because ``text()`` binds it there too; a ``::`` cast
+    does not."""
+    from queryspy._detect import is_probe
+
+    assert is_probe(sql) is probe
+
+
+# ------------------------------------------------------------------ orm_only
+
+
+def test_orm_only_leaves_connection_statements_out(engine: Engine) -> None:
+    """The scope before 0.7, for a suite that adopts the new detection later."""
+    with engine.connect() as conn, record(orm_only=True) as spy:
+        for user_id in (1, 2, 3):
+            conn.execute(select(USERS).where(USERS.c.id == user_id)).all()
+    assert spy.core_records == []
+    assert spy.findings() == []
+    assert spy.query_count == 3
+
+
+def test_orm_only_leaves_text_through_a_session_out(session: Session) -> None:
+    with record(orm_only=True) as spy:
+        for user_id in (1, 2, 3):
+            session.execute(BOUND_TEXT, {"i": user_id}).all()
+    assert spy.orm_records == []
+    assert spy.findings() == []
+
+
+def test_orm_only_still_reports_orm_loops(session: Session) -> None:
+    with record(orm_only=True) as spy:
+        for user_id in (1, 2, 3):
+            session.get(User, user_id)
+        for user in session.scalars(select(User)).all():
+            list(user.addresses)
+    assert sorted(_summary(spy)) == [("lazy_load", 3), ("repeated_statement", 3)]
+
+
+def test_orm_only_beside_a_full_recorder(engine: Engine) -> None:
+    """Each window keeps its own scope."""
+    with engine.connect() as conn, record() as full, record(orm_only=True) as narrow:
+        for user_id in (1, 2, 3):
+            conn.execute(select(USERS).where(USERS.c.id == user_id)).all()
+    assert _summary(full) == [("repeated_statement", 3)]
+    assert narrow.findings() == []

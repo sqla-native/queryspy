@@ -67,6 +67,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default="none",
     )
     parser.addini(
+        "queryspy_orm_only",
+        type="bool",
+        help=(
+            "Record only statements the ORM runs as SELECTs, as before 0.7: loops of "
+            "Core statements and text() reads are not reported. Default false."
+        ),
+        default=False,
+    )
+    parser.addini(
         "queryspy_capture_stacks",
         type="bool",
         help="Attribute each query to a line of your code. Default true.",
@@ -148,6 +157,7 @@ class _Policy:
     """The finding kinds that fail the test; empty when none do."""
     threshold: int
     capture_stacks: bool
+    orm_only: bool
     collect: bool
     """Record even when nothing is enforced, because a report or a baseline
     rewrite needs the full picture."""
@@ -194,6 +204,7 @@ def _resolve_policy(item: pytest.Item) -> _Policy:
         fail_on=frozenset() if updating else fail_on,
         threshold=threshold,
         capture_stacks=bool(config.getini("queryspy_capture_stacks")),
+        orm_only=bool(config.getini("queryspy_orm_only")),
         collect=config.getoption("--queryspy-report") is not None or updating,
     )
 
@@ -231,6 +242,7 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
     with record(
         capture_stacks=policy.capture_stacks,
         keep_statements=policy.max_queries is not None,
+        orm_only=policy.orm_only,
     ) as recorder:
         result = yield
 
@@ -391,6 +403,8 @@ def queryspy(request: pytest.FixtureRequest) -> Iterator[Recorder]:
             assert queryspy.query_count == 2
             assert not queryspy.findings()
     """
-    capture = bool(request.config.getini("queryspy_capture_stacks"))
-    with record(capture_stacks=capture) as recorder:
+    config = request.config
+    capture = bool(config.getini("queryspy_capture_stacks"))
+    orm_only = bool(config.getini("queryspy_orm_only"))
+    with record(capture_stacks=capture, orm_only=orm_only) as recorder:
         yield recorder

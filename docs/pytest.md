@@ -64,6 +64,7 @@ def test_admin_report(session): ...
 | `queryspy_fail_on = lazy_load,column_load` | Fail only on the listed finding kinds (see below) |
 | `queryspy_budget = 10` | Maximum statements per test |
 | `queryspy_capture_stacks = false` | Skip source attribution |
+| `queryspy_orm_only = true` | Record only what the ORM runs as a `SELECT`, the scope before 0.7: loops of Core statements and `text()` reads are not reported |
 | `--queryspy-baseline=PATH` | Tolerate findings recorded in PATH ([baselines](baseline.md)) |
 | `--queryspy-baseline-update` | Rewrite the baseline from this run instead of enforcing it |
 

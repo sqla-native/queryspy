@@ -134,6 +134,9 @@ class Recorder:
     """Keep every statement that reaches the driver in ``statements``, so a
     count failure can list them. Off by default: it costs a stack walk per
     statement on top of the count."""
+    orm_only: bool = False
+    """Record only what the ORM runs as a ``SELECT``, as before 0.7: no
+    statements sent straight to a ``Connection``, no ``text()``."""
     orm_records: list[QueryRecord] = field(default_factory=list)
     core_records: list[QueryRecord] = field(default_factory=list)
     """Reads the application sent straight to a ``Connection``: Core
@@ -286,7 +289,10 @@ def _on_orm_execute(state: ORMExecuteState) -> None:
     active = _active.get()
     if not active or not (state.is_select or _is_text_read(state.statement)):
         return
-    listeners = [rec for rec in active if rec._accepts(state.session)]
+    is_select = bool(state.is_select)
+    listeners = [
+        rec for rec in active if rec._accepts(state.session) and (is_select or not rec.orm_only)
+    ]
     if not listeners:
         return
     frame = capture_app_frame() if any(rec.capture_stacks for rec in listeners) else None
@@ -304,7 +310,7 @@ def _on_core_execute(
 ) -> None:
     # A recorder narrowed to one session wants that session's statements, and
     # a statement sent straight to a Connection belongs to no session.
-    listeners = [rec for rec in _active.get() if rec.session_filter is None]
+    listeners = [rec for rec in _active.get() if rec.session_filter is None and not rec.orm_only]
     if not listeners or not _is_read(clauseelement):
         return
     direct, frame = direct_caller()
