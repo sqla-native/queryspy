@@ -27,6 +27,12 @@ __all__ = ["AppFrame", "capture_app_frame", "direct_caller"]
 # this many frames of the SQLAlchemy call.
 _MAX_DEPTH = 40
 
+# Python 3.11 runs a list, dict or set comprehension in a frame of its own; 3.12
+# inlined them into the function that holds them (PEP 709). The function is part
+# of a baseline entry's identity, so a finding names the holder on every version.
+# A generator expression keeps its own frame everywhere, and so its own name.
+_COMPREHENSIONS = frozenset({"<listcomp>", "<dictcomp>", "<setcomp>"})
+
 _INSTALL_PATH_KEYS = frozenset({"stdlib", "platstdlib", "purelib", "platlib"})
 
 _ROOTS: tuple[str, ...] | None = None
@@ -105,6 +111,15 @@ def _is_library_frame(filename: str, roots: tuple[str, ...]) -> bool:
     return any(absolute.startswith(root) for root in roots)
 
 
+def _function_name(frame: FrameType) -> str:
+    """The name of the function running ``frame``, seen through comprehensions."""
+    name = frame.f_code.co_name
+    holder = frame.f_back
+    while name in _COMPREHENSIONS and holder is not None:
+        name, holder = holder.f_code.co_name, holder.f_back
+    return name
+
+
 def _walk(frame: FrameType | None, roots: tuple[str, ...]) -> AppFrame | None:
     """Return the first non-library frame at or above ``frame``."""
     depth = 0
@@ -114,7 +129,7 @@ def _walk(frame: FrameType | None, roots: tuple[str, ...]) -> AppFrame | None:
             return AppFrame(
                 filename=filename,
                 lineno=frame.f_lineno,
-                function=frame.f_code.co_name,
+                function=_function_name(frame),
             )
         frame = frame.f_back
         depth += 1
@@ -228,5 +243,5 @@ def direct_caller() -> tuple[bool, AppFrame | None]:
     return True, AppFrame(
         filename=caller.f_code.co_filename,
         lineno=caller.f_lineno,
-        function=caller.f_code.co_name,
+        function=_function_name(caller),
     )

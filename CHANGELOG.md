@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2026-12-13
+
+### Fixed
+
+- **A finding inside a comprehension names the same function on every Python.**
+  Python 3.11 runs a list, dict or set comprehension in a frame of its own, so
+  a finding there was attributed to `<listcomp>`, `<dictcomp>` or `<setcomp>`;
+  3.12 and later run it inside the function that holds it and name that
+  function. The function is part of a baseline entry's identity, so a baseline
+  recorded on one version did not match on the other. 3.11 now names the
+  holder too. A generator expression keeps its own frame on every version and
+  is unchanged.
+
 ## [0.8.0] - 2026-12-13
 
 ### Changed
@@ -384,6 +397,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.8.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.8.1
 [0.8.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.8.0
 [0.7.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.7.0
 [0.6.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.6.0

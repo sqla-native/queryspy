@@ -86,7 +86,9 @@ The second command is the interesting one. The examples' deliberate N+1s live in
 a committed baseline, so it fails if detection regresses in **either**
 direction — a new finding appears, or a known one stops being found and shows up
 as stale. CI greps for `no longer occur` to catch the second case, which would
-otherwise pass silently.
+otherwise pass silently, and sets `pipefail` so the first case still fails
+through the `tee` that saves the log. It runs on Python 3.11 as well as a newer
+version, since the baseline must match on both.
 
 When you deliberately change what the examples do, regenerate:
 

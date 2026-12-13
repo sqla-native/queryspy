@@ -100,6 +100,11 @@ why it rotted, and it is the first rule below.
   `repeated_statement` entry is known by its shape (`statement_shape`): the
   outermost select list collapsed and schemas dropped, since a migration adding
   a column, or an engine rendering a schema, does not make it another query.
+  It must survive Python's frame changes too: 3.11 runs a list, dict or set
+  comprehension in a frame of its own, 3.12 does not, so the function a finding
+  names is seen through comprehension frames (`_function_name` in
+  `_frames.py`). CI runs the examples' strict gate on 3.11 as well as a newer
+  Python, so a baseline recorded on one is proven on the other.
 
 ### 2. A false positive is worse than a missed detection
 

@@ -30,7 +30,7 @@ Those 23 are tolerated. Anything new fails the build.
 
 ## What counts as "the same finding"
 
-Identity is `(kind, label, file, function)`. Three things are deliberately
+Identity is `(kind, label, file, function)`. These are deliberately
 **excluded**:
 
 | Excluded | Why |
@@ -41,6 +41,7 @@ Identity is `(kind, label, file, function)`. Three things are deliberately
 | Column aliases in the SQL | SQLAlchemy 2.0 renders `SELECT project.id AS project_id`; 2.1 renders `SELECT project.id`. Labels are compared with every `AS <alias>` removed, so a baseline recorded on one version gates a suite on the other, and a file written before 0.5 still matches |
 | The selected columns | Adding a column to a model renames every `SELECT` on its table. A `repeated_statement` is known by its shape: the outermost select list becomes `...`, with `DISTINCT` kept (`SELECT ... FROM project WHERE project.id = :pk_1`). A new `WHERE`, join, `DISTINCT` or call site is still a new entry |
 | Schemas | The engine decides them: a model can render `billing.invoice` on Postgres and `invoice` on SQLite. Schema qualifiers are dropped from a statement's label, so a baseline recorded on one gates the other |
+| The Python version | Python 3.11 runs a list, dict or set comprehension in a frame of its own; 3.12 runs it inside the function that holds it. A finding inside a comprehension is attributed to that function on every version, so a baseline recorded on one gates a suite on the other |
 | Literal values | `text(f"... WHERE id = {i}")` is one finding however many values it runs with, so a value written into the SQL is compared as `?` |
 
 Files written by an earlier version are read the same way, so upgrading never
