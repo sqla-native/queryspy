@@ -4,6 +4,40 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Repeats are counted per step of a test, not over the whole test.** A test
+  that loads a page, saves and loads the page again runs the page's queries
+  twice without any loop, and was reported as an N+1. The pytest gate and the
+  `queryspy` fixture now count within one step: one call in the test function.
+  Two calls are two steps, even on one line; a loop in the test, or anywhere
+  under one call, is one step and is still reported. It works through
+  Starlette's and FastAPI's `TestClient`, an async client, sync and async
+  endpoints, and middleware that runs the app in a task of its own. `threshold`
+  counts within a step too, so a marker that raised it only to allow for
+  sequential calls can go. An explicit `record()` or `no_n_plus_one()` block
+  still counts over the whole block. Baseline entries that came from sequential
+  calls are now listed as no longer occurring. A finding that repeats in
+  one step and also ran once in an earlier one now names the place that repeats,
+  which can show up as a new entry.
+
+### Added
+
+- **`--queryspy-baseline-prune`** removes the baseline entries that no longer
+  occur and never adds one, for projects whose rule is that a baseline only
+  shrinks. The gate still applies during the run, the entries that stay are not
+  rewritten, and a run that does not pass leaves the file alone.
+
+### Fixed
+
+- **An entry from an exempt test is no longer called stale.** Findings were only
+  recorded for a test that could fail on them, so with a baseline and no gate,
+  or under `allow_n_plus_one=True`, the entries those tests had put in the
+  baseline were listed as no longer occurring. They are now recorded whenever a
+  baseline is in use.
+
 ## [0.8.1] - 2026-12-13
 
 ### Fixed

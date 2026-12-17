@@ -12,9 +12,12 @@ that uses neither pays nothing.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Generator, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import CodeType
 from typing import Any
 
 import pytest
@@ -22,6 +25,7 @@ import pytest
 from . import __version__
 from ._baseline import BaselineEntry
 from ._baseline import load as load_baseline
+from ._baseline import prune as prune_baseline
 from ._baseline import save as save_baseline
 from ._baseline import split as split_baseline
 from ._baseline import stale as stale_entries
@@ -30,6 +34,7 @@ from ._frames import AppFrame
 from ._recorder import Recorder
 from ._report import render_findings, render_statements
 from ._serialize import to_json, to_sarif
+from ._steps import TestSteps
 from .api import NPlusOneError, QueryCountError, record
 
 __all__ = ["queryspy"]
@@ -105,6 +110,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help="Rewrite the baseline from this run instead of enforcing it.",
     )
+    group.addoption(
+        "--queryspy-baseline-prune",
+        action="store_true",
+        default=False,
+        help=(
+            "Remove baseline entries that no longer occur, and never add one. "
+            "The gate still applies. Use it on a run of the whole suite."
+        ),
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -118,8 +132,21 @@ def pytest_configure(config: pytest.Config) -> None:
     except ValueError as error:
         raise pytest.UsageError(f"queryspy_fail_on: {error}") from None
     path = _baseline_path(config)
+    _check_prune(config, path)
     if path is not None:
         config.stash[_BASELINE] = load_baseline(path)
+
+
+def _check_prune(config: pytest.Config, path: Path | None) -> None:
+    if not config.getoption("--queryspy-baseline-prune"):
+        return
+    if path is None:
+        raise pytest.UsageError("--queryspy-baseline-prune needs --queryspy-baseline=PATH")
+    if config.getoption("--queryspy-baseline-update"):
+        raise pytest.UsageError(
+            "--queryspy-baseline-prune only removes entries and --queryspy-baseline-update "
+            "also adds them; pass one or the other"
+        )
 
 
 def _baseline_path(config: pytest.Config) -> Path | None:
@@ -160,7 +187,7 @@ class _Policy:
     orm_only: bool
     collect: bool
     """Record even when nothing is enforced, because a report or a baseline
-    rewrite needs the full picture."""
+    needs the full picture: an entry nobody looked for is not a fixed one."""
 
     @property
     def active(self) -> bool:
@@ -205,7 +232,8 @@ def _resolve_policy(item: pytest.Item) -> _Policy:
         threshold=threshold,
         capture_stacks=bool(config.getini("queryspy_capture_stacks")),
         orm_only=bool(config.getini("queryspy_orm_only")),
-        collect=config.getoption("--queryspy-report") is not None or updating,
+        collect=config.getoption("--queryspy-report") is not None
+        or _baseline_path(config) is not None,
     )
 
 
@@ -233,22 +261,44 @@ def _enforce(
         raise NPlusOneError("\n\n" + render_findings(findings))
 
 
+@contextmanager
+def _follow(recorder: Recorder, item: pytest.Item) -> Iterator[None]:
+    """Count repeats within each step of ``item``'s test function.
+
+    An item with no Python function of its own, such as a doctest, is recorded
+    as one window.
+    """
+    function: Any = getattr(item, "function", None)
+    code = getattr(inspect.unwrap(function), "__code__", None)
+    if not isinstance(code, CodeType):
+        yield
+        return
+    recorder.steps = TestSteps(code)
+    try:
+        yield
+    finally:
+        recorder.steps.close()
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
     policy = _resolve_policy(item)
     if not policy.active:
         return (yield)
 
-    with record(
-        capture_stacks=policy.capture_stacks,
-        keep_statements=policy.max_queries is not None,
-        orm_only=policy.orm_only,
-    ) as recorder:
+    with (
+        record(
+            capture_stacks=policy.capture_stacks,
+            keep_statements=policy.max_queries is not None,
+            orm_only=policy.orm_only,
+        ) as recorder,
+        _follow(recorder, item),
+    ):
         result = yield
 
     root = str(item.config.rootpath)
     found = recorder.findings(threshold=policy.threshold)
-    if policy.collect or _BASELINE in item.config.stash:
+    if policy.collect:
         _collected(item.config).extend(replace(finding, origin=item.nodeid) for finding in found)
     _enforce(recorder, policy, item.config.stash.get(_BASELINE, None), root)
     return result
@@ -275,7 +325,9 @@ def _write_report(session: pytest.Session, findings: list[Finding], root: str) -
     path.write_text(render(findings, version=__version__, root=root), encoding="utf-8")
 
 
-def _handle_baseline(session: pytest.Session, findings: list[Finding], root: str) -> None:
+def _handle_baseline(
+    session: pytest.Session, findings: list[Finding], root: str, exitstatus: int
+) -> None:
     path = _baseline_path(session.config)
     if path is None:
         return
@@ -287,12 +339,20 @@ def _handle_baseline(session: pytest.Session, findings: list[Finding], root: str
         return
 
     gone = stale_entries(session.config.stash[_BASELINE], findings, root=root)
-    if gone:
-        verb = "occurs" if len(gone) == 1 else "occur"
-        _note(reporter, f"queryspy: {_entries(len(gone))} no longer {verb}:")
-        for entry in gone:
-            _note(reporter, f"  - {entry}")
-        _note(reporter, "  run with --queryspy-baseline-update to prune them")
+    if not gone:
+        return
+    verb = "occurs" if len(gone) == 1 else "occur"
+    _note(reporter, f"queryspy: {_entries(len(gone))} no longer {verb}:")
+    for entry in gone:
+        _note(reporter, f"  - {entry}")
+    if not session.config.getoption("--queryspy-baseline-prune"):
+        _note(reporter, "  run with --queryspy-baseline-prune to remove them")
+    elif exitstatus != pytest.ExitCode.OK:
+        # A test that stopped early never reached the queries after that point.
+        _note(reporter, f"  {path} left unchanged because the run did not pass")
+    else:
+        prune_baseline(path, gone)
+        _note(reporter, f"  removed from {path}")
 
 
 def _entries(count: int) -> str:
@@ -304,7 +364,7 @@ def _note(reporter: Any, message: str) -> None:
         reporter.write_line(message)
 
 
-def pytest_sessionfinish(session: pytest.Session) -> None:
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """Write the report and settle the baseline, if either was asked for.
 
     Runs regardless of test outcomes: both are most useful when the run failed.
@@ -332,7 +392,7 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
         if _baseline_path(config) is not None:
             _note(reporter, "queryspy: baseline left unchanged because the run is incomplete")
         return
-    _handle_baseline(session, findings, root)
+    _handle_baseline(session, findings, root, exitstatus)
 
 
 def _is_xdist_worker(config: pytest.Config) -> bool:
@@ -406,5 +466,8 @@ def queryspy(request: pytest.FixtureRequest) -> Iterator[Recorder]:
     config = request.config
     capture = bool(config.getini("queryspy_capture_stacks"))
     orm_only = bool(config.getini("queryspy_orm_only"))
-    with record(capture_stacks=capture, orm_only=orm_only) as recorder:
+    with (
+        record(capture_stacks=capture, orm_only=orm_only) as recorder,
+        _follow(recorder, request.node),
+    ):
         yield recorder

@@ -124,24 +124,30 @@ def _collect(
     key: Callable[[QueryRecord], str | None],
     threshold: int,
     claimed: set[int],
+    by_step: bool,
 ) -> list[Finding]:
     """Group ``candidates`` (indices into ``records``) and emit findings.
 
     Every index in an emitted group is added to ``claimed`` so a later, less
     precise detector does not report the same queries again.
+
+    With ``by_step`` a group is counted within each step of the test, and one
+    that repeats in several steps is still one finding, described by the step
+    where it repeats most.
     """
-    grouped: dict[str, list[int]] = defaultdict(list)
+    grouped: dict[str, dict[int | None, list[int]]] = defaultdict(lambda: defaultdict(list))
     for index in candidates:
         group_key = key(records[index])
         if group_key is not None:
-            grouped[group_key].append(index)
+            grouped[group_key][records[index].step if by_step else None].append(index)
 
     findings: list[Finding] = []
-    for label, indices in grouped.items():
-        if len(indices) < threshold:
+    for label, steps in grouped.items():
+        repeated = [indices for indices in steps.values() if len(indices) >= threshold]
+        if not repeated:
             continue
-        findings.append(_build(kind, label, [records[i] for i in indices]))
-        claimed.update(indices)
+        findings.append(_build(kind, label, [records[i] for i in max(repeated, key=len)]))
+        claimed.update(*repeated)
     return findings
 
 
@@ -162,20 +168,28 @@ def _statement_key(record: QueryRecord) -> str | None:
     return None if is_probe(sql) else normalize_literals(sql)
 
 
-def detect(records: list[QueryRecord], *, threshold: int = DEFAULT_THRESHOLD) -> list[Finding]:
-    """Return every problem visible in one recording window, worst first."""
+def detect(
+    records: list[QueryRecord], *, threshold: int = DEFAULT_THRESHOLD, by_step: bool = False
+) -> list[Finding]:
+    """Return every problem visible in one recording window, worst first.
+
+    ``by_step`` counts repeats within each step of the test instead of over the
+    whole window, so the same call made twice in a test is not a loop.
+    """
     # Dropped before grouping, so an ignored block cannot even contribute to the
     # count that pushes an unignored group over the threshold.
     records = [record for record in records if not record.ignored]
     claimed: set[int] = set()
     everything = list(range(len(records)))
 
-    findings = _collect(records, everything, "lazy_load", _lazy_key, threshold, claimed)
-    findings += _collect(records, everything, "column_load", _column_key, threshold, claimed)
+    findings = _collect(records, everything, "lazy_load", _lazy_key, threshold, claimed, by_step)
+    findings += _collect(
+        records, everything, "column_load", _column_key, threshold, claimed, by_step
+    )
 
     remaining = [i for i in everything if i not in claimed]
     findings += _collect(
-        records, remaining, "repeated_statement", _statement_key, threshold, claimed
+        records, remaining, "repeated_statement", _statement_key, threshold, claimed, by_step
     )
 
     findings.sort(key=lambda f: (-f.count, f.label))

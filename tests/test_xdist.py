@@ -169,6 +169,23 @@ def test_baseline_still_gates_new_findings_on_workers(project: pytest.Pytester) 
     result.stdout.fnmatch_lines(["*3 identical queries*"])
 
 
+def test_the_controller_prunes_once_from_every_worker(project: pytest.Pytester) -> None:
+    run(project, "--queryspy-baseline=b.json", "--queryspy-baseline-update")
+    path = project.path / "b.json"
+    document = json.loads(path.read_text())
+    real = list(document["entries"])
+    document["entries"].append(
+        {"kind": "lazy_load", "label": "Gone.items", "file": "x.py", "function": "f"}
+    )
+    path.write_text(json.dumps(document))
+
+    result = xdist(
+        project, "--queryspy-baseline=b.json", "--queryspy-strict", "--queryspy-baseline-prune"
+    )
+    result.assert_outcomes(passed=8)
+    assert json.loads(path.read_text())["entries"] == real
+
+
 def test_strict_fails_on_workers(project: pytest.Pytester) -> None:
     xdist(project, "--queryspy-strict").assert_outcomes(passed=4, failed=4)
 
@@ -262,7 +279,7 @@ def test_a_worker_hands_its_findings_over_instead_of_writing(tmp_path: Path) -> 
     config.stash[_FINDINGS] = [finding("t.py::a"), finding("t.py::b", frame=None)]
 
     # Nothing the worker would touch is set up; reaching it would raise.
-    pytest_sessionfinish(SimpleNamespace(config=config))  # type: ignore[arg-type]
+    pytest_sessionfinish(SimpleNamespace(config=config), 0)  # type: ignore[arg-type]
 
     assert [_decode(item) for item in config.workeroutput[_WORKER_OUTPUT_KEY]] == [
         finding("t.py::a"),
@@ -272,7 +289,7 @@ def test_a_worker_hands_its_findings_over_instead_of_writing(tmp_path: Path) -> 
 
 def test_a_worker_with_nothing_found_sends_an_empty_list() -> None:
     config = FakeConfig(workerinput={"workerid": "gw0"}, workeroutput={})
-    pytest_sessionfinish(SimpleNamespace(config=config))  # type: ignore[arg-type]
+    pytest_sessionfinish(SimpleNamespace(config=config), 0)  # type: ignore[arg-type]
     # An empty list, not a missing key: missing means the worker was lost.
     assert config.workeroutput[_WORKER_OUTPUT_KEY] == []
 
@@ -334,7 +351,7 @@ def test_the_controller_names_every_lost_worker() -> None:
         getoption=lambda name: None,
     )
     config.stash[_LOST_WORKERS] = ["gw1", "gw3"]
-    pytest_sessionfinish(SimpleNamespace(config=config))  # type: ignore[arg-type]
+    pytest_sessionfinish(SimpleNamespace(config=config), 0)  # type: ignore[arg-type]
     assert lines == [
         "queryspy: workers gw1, gw3 stopped without reporting; "
         "findings from their tests are missing"

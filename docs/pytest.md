@@ -50,7 +50,7 @@ def test_admin_report(session): ...
 | --- | --- |
 | `max_queries` | Per-test budget; overrides `queryspy_budget` |
 | `allow_n_plus_one` | Exempt this test from the N+1 gate |
-| `threshold` | Repeats required before something is a finding |
+| `threshold` | Repeats required within [one step of the test](detectors.md#repeats-are-counted-per-step-of-a-test) before something is a finding |
 | `fail_on` | Which finding kinds fail this test; same values as `queryspy_fail_on`, as a string or a list. `allow_n_plus_one=True` still wins |
 
 ## Command line and ini
@@ -67,6 +67,7 @@ def test_admin_report(session): ...
 | `queryspy_orm_only = true` | Record only what the ORM runs as a `SELECT`, the scope before 0.7: loops of Core statements and `text()` reads are not reported |
 | `--queryspy-baseline=PATH` | Tolerate findings recorded in PATH ([baselines](baseline.md)) |
 | `--queryspy-baseline-update` | Rewrite the baseline from this run instead of enforcing it |
+| `--queryspy-baseline-prune` | Remove baseline entries that no longer occur, never add one ([pruning](baseline.md#pruning-as-you-fix-things)) |
 
 ```toml
 [tool.pytest.ini_options]

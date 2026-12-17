@@ -1,0 +1,487 @@
+"""Repeats are counted per step of the test, not over the whole test.
+
+A test that loads a page, saves, and loads the page again runs the page's
+queries twice without any loop. Two separate calls in the test are two steps,
+and a statement is a repeat only within one of them; a loop stays on one call,
+so it is still one step however many times it goes round.
+
+These run real pytest sessions, with a real ASGI app behind Starlette's
+``TestClient``, which runs the app in another thread: no frame of the test is on
+the stack that issues the query there.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from .test_plugin import BOILERPLATE
+
+HELPERS = """
+
+def find(session, name):
+    return session.scalars(select(User).where(User.name == name)).one()
+
+
+@pytest.fixture
+def app():
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+
+    engine = create_engine(
+        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
+    )
+    Base.metadata.create_all(engine)
+    with Session(engine) as s:
+        for n in range(2):
+            s.add(User(name=f"u{n}", addresses=[Address(email=f"{n}@x.com")]))
+        s.commit()
+
+    def count():
+        with Session(engine) as s:
+            return PlainTextResponse(str(len(s.scalars(select(User)).all())))
+
+    def loop():
+        with Session(engine) as s:
+            for user in s.scalars(select(User)).all():
+                list(user.addresses)
+        return PlainTextResponse("ok")
+
+    async def async_page(request):
+        return count()
+
+    async def async_loop(request):
+        return loop()
+
+    def sync_page(request):
+        return count()
+
+    def sync_loop(request):
+        return loop()
+
+    yield Starlette(
+        routes=[
+            Route("/page", async_page),
+            Route("/loop", async_loop),
+            Route("/sync-page", sync_page),
+            Route("/sync-loop", sync_loop),
+        ]
+    )
+    engine.dispose()
+
+
+class InATask:
+    \"\"\"Middleware that runs the app in a task of its own.\"\"\"
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        import asyncio
+
+        await asyncio.create_task(self.app(scope, receive, send))
+
+
+@pytest.fixture
+def client(app):
+    from starlette.testclient import TestClient
+
+    return TestClient(app)
+"""
+
+
+@pytest.fixture
+def project(pytester: pytest.Pytester) -> pytest.Pytester:
+    pytester.makeconftest(BOILERPLATE + HELPERS)
+    return pytester
+
+
+def outcomes(project: pytest.Pytester, *args: str) -> dict[str, int]:
+    result = project.runpytest("--queryspy-strict", *args)
+    counts = result.parseoutcomes()
+    counts.pop("warnings", None)
+    return counts
+
+
+@pytest.mark.parametrize("path", ["/page", "/sync-page"])
+def test_two_requests_are_two_steps(project: pytest.Pytester, path: str) -> None:
+    project.makepyfile(f"""
+        def test_it(client):
+            assert client.get("{path}").text == "2"
+            assert client.get("{path}").text == "2"
+    """)
+    assert outcomes(project) == {"passed": 1}
+
+
+@pytest.mark.parametrize("path", ["/loop", "/sync-loop"])
+def test_a_loop_inside_one_of_two_requests_is_still_reported(
+    project: pytest.Pytester, path: str
+) -> None:
+    project.makepyfile(f"""
+        def test_it(client):
+            client.get("{path}")
+            client.get("{path}")
+    """)
+    assert outcomes(project) == {"failed": 1}
+
+
+def test_two_calls_are_two_steps_even_on_one_line(project: pytest.Pytester) -> None:
+    project.makepyfile("""
+        from conftest import find
+
+        def test_it(session):
+            assert find(session, "u0").id != find(session, "u1").id
+    """)
+    assert outcomes(project) == {"passed": 1}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "for name in ('u0', 'u1'): find(session, name)",
+        "[find(session, name) for name in ('u0', 'u1')]",
+        "list(map(lambda name: find(session, name), ('u0', 'u1')))",
+        "tuple(find(session, name) for name in ('u0', 'u1'))",
+    ],
+)
+def test_a_loop_in_the_test_is_one_step(project: pytest.Pytester, body: str) -> None:
+    project.makepyfile(f"""
+        from conftest import find
+
+        def test_it(session):
+            {body}
+    """)
+    assert outcomes(project) == {"failed": 1}
+
+
+ASYNC_CLIENT = """
+import pytest
+from conftest import InATask
+from httpx2 import ASGITransport, AsyncClient
+
+
+def connect(app):
+    return AsyncClient(transport=ASGITransport(app), base_url="http://test")
+
+"""
+
+
+@pytest.mark.parametrize("app", ["app", "InATask(app)"])
+@pytest.mark.parametrize("kind", ["", "sync-"])
+def test_two_requests_through_an_async_client_are_two_steps(
+    project: pytest.Pytester, app: str, kind: str
+) -> None:
+    project.makepyfile(
+        ASYNC_CLIENT
+        + f"""
+@pytest.mark.asyncio
+async def test_two_pages(app):
+    async with connect({app}) as client:
+        await client.get("/{kind}page")
+        await client.get("/{kind}page")
+
+@pytest.mark.asyncio
+async def test_a_loop(app):
+    async with connect({app}) as client:
+        await client.get("/{kind}loop")
+"""
+    )
+    assert outcomes(project) == {"passed": 1, "failed": 1}
+
+
+def test_async_calls_and_lazy_loads_follow_the_test_too(project: pytest.Pytester) -> None:
+    project.makepyfile("""
+        import asyncio
+        import pytest
+        from conftest import User
+        from sqlalchemy import select
+        from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+        from sqlalchemy.pool import StaticPool
+        from conftest import Base
+
+        async def find(session, name):
+            return (await session.scalars(select(User).where(User.name == name))).first()
+
+        @pytest.fixture
+        def engine():
+            return create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+
+        async def create(engine):
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+        @pytest.mark.asyncio
+        async def test_two_calls(engine):
+            await create(engine)
+            async with AsyncSession(engine) as session:
+                await find(session, "u0")
+                await find(session, "u1")
+            await engine.dispose()
+
+        @pytest.mark.asyncio
+        async def test_gathered(engine):
+            await create(engine)
+
+            async def one(name):
+                async with AsyncSession(engine) as session:
+                    await find(session, name)
+
+            await asyncio.gather(one("u0"), one("u1"))
+            await engine.dispose()
+    """)
+    assert outcomes(project) == {"passed": 1, "failed": 1}
+
+
+def test_every_kind_is_counted_per_step(project: pytest.Pytester) -> None:
+    project.makepyfile("""
+        from conftest import User
+        from sqlalchemy import select, text
+
+        def test_lazy_loads(session):
+            first, second, _ = session.scalars(select(User)).all()
+            assert first.addresses
+            assert second.addresses
+
+        def test_column_loads(session):
+            first, second, _ = session.scalars(select(User)).all()
+            session.expire_all()
+            assert first.name == "u0"
+            assert second.name == "u1"
+
+        def test_core(session):
+            connection = session.connection()
+            query = text('SELECT name FROM "user" WHERE id = :id')
+            assert connection.execute(query, {"id": 1}).scalar() == "u0"
+            assert connection.execute(query, {"id": 2}).scalar() == "u1"
+    """)
+    assert outcomes(project) == {"passed": 3}
+
+
+def test_the_threshold_counts_within_a_step(project: pytest.Pytester) -> None:
+    """Raising it no longer hides a loop by the steps around it."""
+    project.makepyfile("""
+        import pytest
+        from conftest import find
+
+        @pytest.mark.queryspy(threshold=3)
+        def test_under(session):
+            for name in ("u0", "u1"):
+                find(session, name)
+            for name in ("u0", "u1"):
+                find(session, name)
+
+        @pytest.mark.queryspy(threshold=3)
+        def test_at(session):
+            for name in ("u0", "u1", "u2"):
+                find(session, name)
+    """)
+    assert outcomes(project) == {"passed": 1, "failed": 1}
+
+
+def test_the_fixture_counts_per_step_and_an_explicit_window_does_not(
+    project: pytest.Pytester,
+) -> None:
+    project.makepyfile("""
+        from conftest import find
+        from queryspy import record
+
+        def test_it(session, queryspy):
+            with record() as window:
+                find(session, "u0")
+                find(session, "u1")
+            assert len(window.findings()) == 1
+            assert queryspy.findings() == []
+            for name in ("u0", "u1", "u2"):
+                find(session, name)
+            (finding,) = queryspy.findings()
+            assert finding.count == 3
+            assert finding.frame.function == "find"
+    """)
+    result = project.runpytest()
+    result.assert_outcomes(passed=1)
+
+
+def test_a_finding_names_the_step_that_repeats(project: pytest.Pytester) -> None:
+    """Not whichever place ran the same statement first."""
+    project.makepyfile("""
+        from conftest import User
+        from sqlalchemy import select
+
+        def innocent(session):
+            return session.get(User, 1)
+
+        def culprit(session):
+            for pk in (2, 3):
+                session.get(User, pk)
+
+        def test_it(session):
+            innocent(session)
+            culprit(session)
+    """)
+    result = project.runpytest("--queryspy-strict")
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*2 identical queries*", "*in culprit()*"])
+
+
+def test_classes_decorators_and_doctests(project: pytest.Pytester) -> None:
+    project.makepyfile("""
+        import functools
+        import unittest
+        from conftest import Address, User, find, n_plus_one
+
+        def decorated(function):
+            @functools.wraps(function)
+            def inner(*args, **kwargs):
+                return function(*args, **kwargs)
+            return inner
+
+        class TestGroup:
+            def test_method(self, session):
+                find(session, "u0")
+                find(session, "u1")
+
+        @decorated
+        def test_decorated(session):
+            find(session, "u0")
+            find(session, "u1")
+
+        def loop():
+            '''
+            >>> from conftest import open_session, n_plus_one
+            >>> for session in open_session(): n_plus_one(session)
+            '''
+    """)
+    project.makeconftest(
+        BOILERPLATE
+        + HELPERS
+        + """
+
+def open_session():
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    s = Session(engine)
+    s.add_all([User(name="a", addresses=[]), User(name="b", addresses=[])])
+    s.commit()
+    yield s
+    s.close()
+    engine.dispose()
+"""
+    )
+    assert outcomes(project, "--doctest-modules") == {"passed": 2, "failed": 1}
+
+
+def test_what_runs_outside_the_test_is_one_step(project: pytest.Pytester) -> None:
+    """The fixture's window is open while other fixtures set up. No test function
+    is running then, so those statements are compared with each other."""
+    project.makepyfile("""
+        import pytest
+        from conftest import find
+
+        @pytest.fixture
+        def seeded(queryspy, session):
+            find(session, "u0")
+            find(session, "u1")
+
+        def test_it(seeded, queryspy, session):
+            (finding,) = queryspy.findings()
+            assert finding.count == 2
+            find(session, "u2")
+            (finding,) = queryspy.findings()
+            assert finding.count == 2
+    """)
+    project.runpytest().assert_outcomes(passed=1)
+
+
+def test_asyncio_run_inside_a_plain_test(project: pytest.Pytester) -> None:
+    """The test is then below the event loop, on the parent greenlet's stack."""
+    project.makepyfile("""
+        import asyncio
+        from conftest import Base, User
+        from sqlalchemy import select
+        from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+        async def look(times):
+            engine = create_async_engine("sqlite+aiosqlite://")
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            async with AsyncSession(engine) as session:
+                for _ in range(times):
+                    (await session.scalars(select(User))).all()
+            await engine.dispose()
+
+        def test_two_runs():
+            asyncio.run(look(1))
+            asyncio.run(look(1))
+
+        def test_a_loop_in_one():
+            asyncio.run(look(2))
+    """)
+    assert outcomes(project) == {"passed": 1, "failed": 1}
+
+
+def test_a_decorated_async_test_is_found_under_its_wrapper(project: pytest.Pytester) -> None:
+    project.makepyfile(
+        ASYNC_CLIENT
+        + """
+import functools
+
+def decorated(function):
+    @functools.wraps(function)
+    async def inner(*args, **kwargs):
+        return await function(*args, **kwargs)
+    return inner
+
+@pytest.mark.asyncio
+@decorated
+async def test_two_pages(app):
+    async with connect(InATask(app)) as client:
+        await client.get("/page")
+        await client.get("/page")
+"""
+    )
+    assert outcomes(project) == {"passed": 1}
+
+
+def test_a_loop_run_in_two_steps_is_one_finding(project: pytest.Pytester) -> None:
+    """The largest one describes it, and the other is not reported again as a
+    repeated statement."""
+    project.makepyfile("""
+        from conftest import User
+        from sqlalchemy import select
+
+        def read(session, limit):
+            for user in session.scalars(select(User).limit(limit)).all():
+                list(user.addresses)
+            session.expunge_all()
+
+        def test_it(session, queryspy):
+            read(session, 2)
+            read(session, 3)
+            (finding,) = queryspy.findings()
+            assert (finding.kind, finding.count) == ("lazy_load", 3)
+    """)
+    project.runpytest().assert_outcomes(passed=1)
+
+
+def test_the_test_s_variables_are_released_when_it_ends(project: pytest.Pytester) -> None:
+    project.makepyfile("""
+        import gc
+        import weakref
+        from conftest import find
+
+        class Marker:
+            pass
+
+        kept = []
+
+        def test_one(session, queryspy):
+            gc.disable()
+            marker = Marker()
+            kept.extend([weakref.ref(marker), queryspy])
+            find(session, "u0")
+
+        def test_two():
+            gc.enable()
+            assert kept[0]() is None
+    """)
+    project.runpytest().assert_outcomes(passed=2)
