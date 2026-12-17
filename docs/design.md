@@ -76,6 +76,26 @@ import is lazy and guarded: `greenlet` is not a declared dependency, it arrives
 with `sqlalchemy[asyncio]`, and it is only ever present in the situation the
 fallback exists for.
 
+## A step is a position in the test function
+
+Over a whole test, two sequential requests look exactly like a loop: the same
+statement, from the same line, twice. What separates them is where the test
+function is. Two calls are two positions in its code, and a loop returns to one.
+
+The pytest plugin knows the test function, so it finds that function's frame
+and reads its position, the bytecode offset, at each statement. The frame
+is looked for on the stack of the thread running the test, on the parent
+greenlets, and among the tasks suspended in the event loop, because a test
+client runs the app in another thread or task.
+
+When it is not found, statements fall back to one shared step. So steps can only
+split a group, never form one: at worst a finding is missed, and none is
+invented.
+
+Measured on a project generated from aegis-stack, 2,779 tests: 67 findings
+without steps, 6 with them, none of them new. The 6 are an account looked up
+twice in one sign-in, and a loop written in a test.
+
 ## Non-goal: unused eager-load detection
 
 Detecting `selectinload` on a relationship that is never read would be genuinely

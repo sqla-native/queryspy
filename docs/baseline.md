@@ -61,12 +61,30 @@ When a baselined finding stops occurring, queryspy says so:
 queryspy: 2 baseline entries no longer occur:
   - lazy_load User.addresses at app/services/users.py:list_users()
   - column_load User at app/api/profile.py:get_profile()
-  run with --queryspy-baseline-update to prune them
+  run with --queryspy-baseline-prune to remove them
 ```
 
 Stale entries are reported rather than removed automatically, because silently
 dropping them would hide the one thing you want to see: that a fix landed.
-Re-run with `--queryspy-baseline-update` when you are ready.
+When you are ready, remove them:
+
+```bash
+pytest --queryspy-baseline=queryspy-baseline.json --queryspy-strict --queryspy-baseline-prune
+```
+
+Pruning only ever removes. A new finding still fails the run instead of joining
+the file, and the entries that stay are not rewritten, so the diff holds nothing
+but deletions. That makes it the command to give a team whose rule is that the
+baseline only shrinks; `--queryspy-baseline-update` also adds whatever it finds.
+
+A run that does not pass leaves the file alone, since a test that stopped early
+never reached the rest of its queries.
+
+!!! warning "Prune from the whole suite"
+
+    An entry is removed because no test in this run produced it. With `-k`, `-m`
+    or a path that leaves tests out, the entries only those tests produce are
+    removed as well.
 
 !!! warning "A baseline is not a budget"
 

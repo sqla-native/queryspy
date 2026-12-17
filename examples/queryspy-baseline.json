@@ -30,12 +30,6 @@
       "kind": "repeated_statement",
       "label": "SELECT project.id, project.name FROM project",
       "file": "fastapi_app/app.py",
-      "function": "list_projects"
-    },
-    {
-      "kind": "repeated_statement",
-      "label": "SELECT project.id, project.name FROM project",
-      "file": "fastapi_app/app.py",
       "function": "list_projects_fixed"
     },
     {

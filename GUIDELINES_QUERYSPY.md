@@ -83,6 +83,13 @@ why it rotted, and it is the first rule below.
   the situation the fallback exists for. A sync-only install has no greenlet and
   degrades quietly to no fallback — which is covered by a test.
 
+- **Under pytest, a repeat is counted within one step of the test**
+  (`_steps.py`): the position of the test function when the statement ran. Steps
+  may only split a group of statements, never form one, so every way of not
+  finding the test function must end in the shared `None` step. Nothing in the
+  lookup may keep a reference to its own frame: that cycle keeps the test's
+  variables alive, and with them its sessions and connections.
+
 - Support line: **Python 3.11+, SQLAlchemy 2.0+**. `pytest` is an extra, never a
   dependency — `queryspy` must stay importable inside a production process.
   CI proves the 2.0 floor (2.0.13), the newest 2.0.x and the newest release
@@ -115,8 +122,9 @@ same weight as the detection suite, and both are release gates.
 Every one of these must stay silent: a single query, `selectinload`,
 `subqueryload`, `joinedload`, `undefer`, a relationship configured
 `lazy="selectin"` loaded over a batch of parents, bulk inserts, autoflush
-INSERTs preceding a SELECT, and a repeated probe: a statement with no `FROM`
-and no bound parameter, such as `SELECT 1`, which cannot depend on an item.
+INSERTs preceding a SELECT, a repeated probe: a statement with no `FROM`
+and no bound parameter, such as `SELECT 1`, which cannot depend on an item, and
+the same call made twice in sequence in a test.
 
 When in doubt, do not report. A missed N+1 costs the user some latency; a false
 alarm costs the library its credibility.
@@ -152,7 +160,8 @@ the one ecosystem that already has working tools.
 - `no_n_plus_one()` — fails on any finding.
 - `Recorder.findings(threshold=...)` / `Recorder.query_count`.
 - pytest: the `queryspy` fixture, `@pytest.mark.queryspy(...)`,
-  `--queryspy-strict`, and the `queryspy_budget` / `queryspy_fail_on` /
+  `--queryspy-strict`, the `--queryspy-baseline` options (`-update` may add
+  entries, `-prune` may only remove them), and the `queryspy_budget` / `queryspy_fail_on` /
   `queryspy_capture_stacks` / `queryspy_orm_only` ini options.
   `queryspy_fail_on` (and the marker's `fail_on=`) takes `none`, `n_plus_one`,
   or a list of finding kinds; an unknown name must fail loudly rather than gate

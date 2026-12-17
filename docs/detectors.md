@@ -95,6 +95,34 @@ Suites that adopted queryspy before 0.7 and are not ready for the Core and
 `record(orm_only=True)`): only statements the ORM runs as a `SELECT` are
 recorded. The query count and budgets still cover every statement.
 
+## Repeats are counted per step of a test
+
+A test does one thing after another, and the same queries run again without any
+loop:
+
+```python
+def test_rename(client):
+    client.get("/projects")  # lists the projects
+    client.post("/projects/1", data={"name": "x"})
+    client.get("/projects")  # lists them again
+```
+
+Under pytest, a repeat is counted within one **step**: one call in the test
+function. The two `get` calls are two steps, so nothing is reported. A loop is
+one step however many times it goes round, whether it is in the test or
+anywhere under one of its calls, so an endpoint that queries once per row is
+reported from a single request.
+
+It holds when the query is not issued under the test's own stack: through
+`TestClient`, an async client, sync and async endpoints, and middleware that
+runs the app in a task of its own. If the test function cannot be found, for
+example in a doctest or while fixtures set up, the statements are compared with
+each other as one step.
+
+This applies to the gate and to the `queryspy` fixture. A `record()` or
+`no_n_plus_one()` block counts over the whole block, because you chose what goes
+inside it.
+
 ## What it will not flag
 
 A tool that flags correct code gets uninstalled the same day, so the
@@ -112,6 +140,7 @@ these produce a finding:
 - `metadata.create_all()`, `drop_all()` and reflection inside a test
 - statements that differ in shape, not only in their values
 - a probe repeated: `SELECT 1`, `SELECT now()`, a lock or session check
+- the same call made twice, one after the other, in a test
 
 !!! warning "Why `is_relationship_load` is not the signal"
 
@@ -132,4 +161,6 @@ def test_batch_job(session): ...
 ```
 
 Raise it when a small, bounded number of round trips is genuinely acceptable.
+There is no need to raise it for a test that makes the same call twice: under
+pytest it counts within [one step](#repeats-are-counted-per-step-of-a-test).
 Prefer a query budget when what you actually care about is the total.

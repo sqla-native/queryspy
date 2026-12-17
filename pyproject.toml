@@ -71,6 +71,10 @@ dev = [
     "cryptography>=42",
     # The plugin's xdist hand-off is tested against real pytest-xdist sessions.
     "pytest-xdist>=3.5",
+    # Repeats are counted per step of a test, and a web test issues its queries
+    # from another thread or task: proven against a real ASGI app and clients.
+    "starlette>=1.0",
+    "httpx2>=2.0",
 ]
 
 [tool.hatch.build.targets.wheel]

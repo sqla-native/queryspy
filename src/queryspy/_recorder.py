@@ -44,6 +44,8 @@ from ._frames import AppFrame, capture_app_frame, direct_caller
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from ._steps import TestSteps
+
 __all__ = ["ExecutedStatement", "QueryRecord", "Recorder", "SlowStatement"]
 
 _START_KEY = "_queryspy_started"
@@ -113,6 +115,10 @@ class QueryRecord:
 
     Still counted - a query that ran, ran - but excluded from detection."""
 
+    step: int | None = None
+    """Where the test function was when this ran, for a window that follows one.
+    Records of two different steps are never repeats of each other."""
+
     @cached_property
     def sql(self) -> str:
         """The statement as a template, compiled on first use and then cached.
@@ -137,6 +143,9 @@ class Recorder:
     orm_only: bool = False
     """Record only what the ORM runs as a ``SELECT``, as before 0.7: no
     statements sent straight to a ``Connection``, no ``text()``."""
+    steps: TestSteps | None = None
+    """Follows the test function this window covers, so a repeat is counted
+    within one step of it. ``None`` counts over the whole window."""
     orm_records: list[QueryRecord] = field(default_factory=list)
     core_records: list[QueryRecord] = field(default_factory=list)
     """Reads the application sent straight to a ``Connection``: Core
@@ -157,7 +166,11 @@ class Recorder:
 
     def findings(self, *, threshold: int = DEFAULT_THRESHOLD) -> list[Finding]:
         """Every problem visible in what has been recorded so far, worst first."""
-        return detect([*self.orm_records, *self.core_records], threshold=threshold)
+        return detect(
+            [*self.orm_records, *self.core_records],
+            threshold=threshold,
+            by_step=self.steps is not None,
+        )
 
     def _observe(self, statement: str, elapsed_ms: float) -> None:
         self.db_duration_ms += elapsed_ms
@@ -253,7 +266,13 @@ def _is_read(statement: Any) -> bool:
     return bool(getattr(statement, "is_select", False)) or _is_text_read(statement)
 
 
-def _plain_record(statement: Any, frame: AppFrame | None) -> QueryRecord:
+def _current_step(listeners: list[Recorder]) -> int | None:
+    """The step for a record these recorders share. Every recorder that follows a
+    test follows the same one, so the first to ask answers for all."""
+    return next((rec.steps.current() for rec in listeners if rec.steps is not None), None)
+
+
+def _plain_record(statement: Any, frame: AppFrame | None, step: int | None) -> QueryRecord:
     """A record with nothing ORM-specific to say: Core, or ``text()``."""
     return QueryRecord(
         statement=statement,
@@ -264,14 +283,15 @@ def _plain_record(statement: Any, frame: AppFrame | None) -> QueryRecord:
         uselist=None,
         frame=frame,
         ignored=_ignore_depth.get() > 0,
+        step=step,
     )
 
 
-def _orm_record(state: ORMExecuteState, frame: AppFrame | None) -> QueryRecord:
+def _orm_record(state: ORMExecuteState, frame: AppFrame | None, step: int | None) -> QueryRecord:
     if not state.is_select:
         # ``text()`` run through a Session. Its load options do not exist, and
         # reading ``lazy_loaded_from`` would raise inside the user's execute.
-        return _plain_record(state.statement, frame)
+        return _plain_record(state.statement, frame, step)
     path, uselist = _describe_path(state)
     return QueryRecord(
         statement=state.statement,
@@ -282,6 +302,7 @@ def _orm_record(state: ORMExecuteState, frame: AppFrame | None) -> QueryRecord:
         uselist=uselist,
         frame=frame,
         ignored=_ignore_depth.get() > 0,
+        step=step,
     )
 
 
@@ -296,7 +317,7 @@ def _on_orm_execute(state: ORMExecuteState) -> None:
     if not listeners:
         return
     frame = capture_app_frame() if any(rec.capture_stacks for rec in listeners) else None
-    record = _orm_record(state, frame)
+    record = _orm_record(state, frame, _current_step(listeners))
     for recorder in listeners:
         recorder.orm_records.append(record)
 
@@ -317,7 +338,7 @@ def _on_core_execute(
     if not direct:
         return
     wants_stacks = any(recorder.capture_stacks for recorder in listeners)
-    record = _plain_record(clauseelement, frame if wants_stacks else None)
+    record = _plain_record(clauseelement, frame if wants_stacks else None, _current_step(listeners))
     for recorder in listeners:
         recorder.core_records.append(record)
 

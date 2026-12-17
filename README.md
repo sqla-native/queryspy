@@ -189,8 +189,8 @@ pytest --queryspy-baseline=queryspy-baseline.json --queryspy-strict
 
 A finding is identified by `(kind, label, file, function)` — not by line number,
 count, or which test found it — so the baseline survives unrelated edits instead
-of expiring on every reformat. Entries that stop occurring get reported so you
-can prune them.
+of expiring on every reformat. Entries that stop occurring get reported, and
+`--queryspy-baseline-prune` removes them without ever adding one.
 
 [Baselines →](https://sqla-native.github.io/queryspy/baseline/)
 

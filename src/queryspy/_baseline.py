@@ -55,6 +55,7 @@ __all__ = [
     "canonical_label",
     "entry_for",
     "load",
+    "prune",
     "save",
     "split",
     "stale",
@@ -184,15 +185,17 @@ def load(path: Path) -> set[BaselineEntry]:
     if not path.exists():
         return set()
     document = json.loads(path.read_text(encoding="utf-8"))
-    return {
-        BaselineEntry(
-            kind=item["kind"],
-            label=_identity_label(item["kind"], item["label"]),
-            file=item.get("file"),
-            function=item.get("function"),
-        )
-        for item in document.get("entries", [])
-    }
+    return {_entry_from(item) for item in document.get("entries", [])}
+
+
+def _entry_from(item: dict[str, Any]) -> BaselineEntry:
+    """The identity of one entry as the file holds it."""
+    return BaselineEntry(
+        kind=item["kind"],
+        label=_identity_label(item["kind"], item["label"]),
+        file=item.get("file"),
+        function=item.get("function"),
+    )
 
 
 def save(path: Path, findings: list[Finding], *, version: str, root: str | None = None) -> int:
@@ -207,8 +210,24 @@ def save(path: Path, findings: list[Finding], *, version: str, root: str | None 
         "entries": [entry.as_dict() for entry in entries],
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    _write(path, document)
     return len(entries)
+
+
+def _write(path: Path, document: dict[str, Any]) -> None:
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+
+def prune(path: Path, gone: list[BaselineEntry]) -> None:
+    """Remove these entries from the file and touch nothing else.
+
+    The entries that stay are written back as they were, not in today's form, so
+    the diff of a pruned baseline holds only deletions.
+    """
+    document = json.loads(path.read_text(encoding="utf-8"))
+    removed = set(gone)
+    document["entries"] = [e for e in document["entries"] if _entry_from(e) not in removed]
+    _write(path, document)
 
 
 def split(

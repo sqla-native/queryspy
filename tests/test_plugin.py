@@ -6,7 +6,11 @@ it: an ini file, a command-line flag, and a marker.
 
 from __future__ import annotations
 
+import json
+
 import pytest
+
+from queryspy import __version__
 
 BOILERPLATE = """
 import pytest
@@ -454,7 +458,122 @@ def test_stale_baseline_entries_are_reported(project: pytest.Pytester) -> None:
 
     result.assert_outcomes(passed=1)
     result.stdout.fnmatch_lines(["*1 baseline entry no longer occurs*"])
-    result.stdout.fnmatch_lines(["*--queryspy-baseline-update to prune them*"])
+    result.stdout.fnmatch_lines(["*--queryspy-baseline-prune to remove them*"])
+
+
+def _entries_in(project: pytest.Pytester, name: str = "qs.json") -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = json.loads((project.path / name).read_text())["entries"]
+    return entries
+
+
+_TWO_OFFENDERS = (
+    "from conftest import User\n"
+    "from sqlalchemy import select\n\n\n"
+    "def lazy(session):\n    n_plus_one(session)\n\n\n"
+    "def names(session):\n"
+    "    for i in (1, 2):\n"
+    "        session.scalars(select(User.name).where(User.id == i)).all()\n\n\n"
+)
+
+
+def test_prune_removes_what_is_fixed_and_nothing_else(project: pytest.Pytester) -> None:
+    both = _TWO_OFFENDERS + "def test_it(session):\n    lazy(session)\n    names(session)\n"
+    write(project, both)
+    run(project, "--queryspy-baseline=qs.json", "--queryspy-baseline-update")
+    before = _entries_in(project)
+    assert len(before) == 2
+    # An entry written before 0.8 names its columns. It still matches, and
+    # pruning must not rewrite it: the diff holds deletions only.
+    path = project.path / "qs.json"
+    old_form = path.read_text().replace("SELECT ... FROM", "SELECT u.name AS n FROM")
+    old_form = old_form.replace(f'"version": "{__version__}"', '"version": "0.7.0"')
+    path.write_text(old_form)
+
+    write(project, _TWO_OFFENDERS + "def test_it(session):\n    names(session)\n")
+    result = run(
+        project, "--queryspy-baseline=qs.json", "--queryspy-strict", "--queryspy-baseline-prune"
+    )
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(
+        ["*1 baseline entry no longer occurs*", "*lazy_load User.addresses*", "*removed from*"]
+    )
+    after = path.read_text().splitlines()
+    assert [e["kind"] for e in _entries_in(project)] == ["repeated_statement"]
+    assert set(after) <= set(old_form.splitlines())
+    assert '  "version": "0.7.0",' in after
+
+
+def test_prune_never_adds_and_the_gate_still_applies(project: pytest.Pytester) -> None:
+    write(project, "def test_offender(session):\n    n_plus_one(session)\n")
+    run(project, "--queryspy-baseline=qs.json", "--queryspy-baseline-update")
+    recorded = (project.path / "qs.json").read_text()
+
+    write(project, _TWO_OFFENDERS + "def test_new(session):\n    names(session)\n")
+    result = run(
+        project, "--queryspy-baseline=qs.json", "--queryspy-strict", "--queryspy-baseline-prune"
+    )
+    # The new finding fails the run, and a failed run prunes nothing.
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*qs.json left unchanged because the run did not pass*"])
+    assert (project.path / "qs.json").read_text() == recorded
+
+    # Without the gate the new finding is let through, and still not recorded.
+    run(project, "--queryspy-baseline=qs.json", "--queryspy-baseline-prune").assert_outcomes(
+        passed=1
+    )
+    assert _entries_in(project) == []
+
+
+@pytest.mark.parametrize("gate", [[], ["--queryspy-strict"]])
+def test_an_entry_from_an_exempt_test_is_not_stale(
+    project: pytest.Pytester, gate: list[str]
+) -> None:
+    """The gate is off for it, but it still ran and the finding still occurs."""
+    write(
+        project,
+        "import pytest\n\n@pytest.mark.queryspy(allow_n_plus_one=True)\n"
+        "def test_offender(session):\n    n_plus_one(session)\n",
+    )
+    run(project, "--queryspy-baseline=qs.json", "--queryspy-baseline-update")
+    result = run(project, "--queryspy-baseline=qs.json", "--queryspy-baseline-prune", *gate)
+    result.assert_outcomes(passed=1)
+    assert "no longer" not in result.stdout.str()
+    assert len(_entries_in(project)) == 1
+
+
+def test_prune_leaves_the_file_alone_when_nothing_is_stale(project: pytest.Pytester) -> None:
+    write(project, "def test_offender(session):\n    n_plus_one(session)\n")
+    run(project, "--queryspy-baseline=qs.json", "--queryspy-baseline-update")
+    path = project.path / "qs.json"
+    compact = json.dumps(json.loads(path.read_text()))
+    path.write_text(compact)
+
+    run(project, "--queryspy-baseline=qs.json", "--queryspy-baseline-prune").assert_outcomes(
+        passed=1
+    )
+    assert path.read_text() == compact
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--queryspy-baseline-prune"], "*needs --queryspy-baseline=PATH*"),
+        (
+            [
+                "--queryspy-baseline=b.json",
+                "--queryspy-baseline-prune",
+                "--queryspy-baseline-update",
+            ],
+            "*pass one or the other*",
+        ),
+    ],
+)
+def test_prune_is_refused_when_it_cannot_do_its_job(
+    project: pytest.Pytester, args: list[str], message: str
+) -> None:
+    result = run(project, *args)
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    result.stderr.fnmatch_lines([message])
 
 
 def test_missing_baseline_file_is_not_an_error(project: pytest.Pytester) -> None:
