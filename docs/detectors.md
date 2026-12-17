@@ -102,9 +102,9 @@ loop:
 
 ```python
 def test_rename(client):
-    client.get("/projects")                      # lists the projects
+    client.get("/projects")  # lists the projects
     client.post("/projects/1", data={"name": "x"})
-    client.get("/projects")                      # lists them again
+    client.get("/projects")  # lists them again
 ```
 
 Under pytest, a repeat is counted within one **step**: one call in the test
