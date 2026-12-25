@@ -29,13 +29,19 @@ from ._baseline import prune as prune_baseline
 from ._baseline import save as save_baseline
 from ._baseline import split as split_baseline
 from ._baseline import stale as stale_entries
-from ._detect import DEFAULT_THRESHOLD, KINDS, Finding
+from ._detect import (
+    CALL_IN_TRANSACTION,
+    DEFAULT_THRESHOLD,
+    KINDS,
+    N_PLUS_ONE_KINDS,
+    Finding,
+)
 from ._frames import AppFrame
 from ._recorder import Recorder
 from ._report import render_findings, render_statements
 from ._serialize import to_json, to_sarif
 from ._steps import TestSteps
-from .api import NPlusOneError, QueryCountError, record
+from .api import CallInTransactionError, NPlusOneError, QueryCountError, QuerySpyError, record
 
 __all__ = ["queryspy"]
 
@@ -47,7 +53,7 @@ _LOST_WORKERS: pytest.StashKey[list[str]] = pytest.StashKey()
 _WORKER_OUTPUT_KEY = "queryspy_findings"
 """Where an xdist worker hands its findings to the controller, in
 ``config.workeroutput``; xdist ships that dict back when the worker finishes."""
-_ALL_KINDS = frozenset(KINDS)
+_N_PLUS_ONE = frozenset(N_PLUS_ONE_KINDS)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -66,7 +72,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addini(
         "queryspy_fail_on",
         help=(
-            "Which findings fail a test: 'none' (default), 'n_plus_one' (every kind), "
+            "Which findings fail a test: 'none' (default), 'n_plus_one' (every kind of N+1), "
             "or a comma-separated list of kinds: " + ", ".join(KINDS) + "."
         ),
         default="none",
@@ -157,8 +163,8 @@ def _baseline_path(config: pytest.Config) -> Path | None:
 def _parse_fail_on(value: str | Iterable[str]) -> frozenset[str]:
     """The finding kinds a ``fail_on`` value gates on.
 
-    ``none`` gates on nothing, ``n_plus_one`` on every kind, and anything else
-    is a comma-separated string or an iterable of kind names. An unknown name
+    ``none`` gates on nothing, ``n_plus_one`` on every kind of N+1, and anything
+    else is a comma-separated string or an iterable of kind names. An unknown name
     raises ``ValueError``, so a typo cannot quietly turn the gate off.
     """
     names = value.split(",") if isinstance(value, str) else list(value)
@@ -168,8 +174,8 @@ def _parse_fail_on(value: str | Iterable[str]) -> frozenset[str]:
         if name in ("", "none"):
             continue
         if name == "n_plus_one":
-            kinds |= _ALL_KINDS
-        elif name in _ALL_KINDS:
+            kinds |= _N_PLUS_ONE
+        elif name in KINDS:
             kinds.add(name)
         else:
             expected = ", ".join(("none", "n_plus_one", *KINDS))
@@ -185,6 +191,8 @@ class _Policy:
     threshold: int
     capture_stacks: bool
     orm_only: bool
+    external_calls: bool
+    """Watch the HTTP clients: asked for by naming ``call_in_transaction``."""
     collect: bool
     """Record even when nothing is enforced, because a report or a baseline
     needs the full picture: an entry nobody looked for is not a fixed one."""
@@ -200,14 +208,13 @@ def _ini_budget(config: pytest.Config) -> int | None:
 
 
 def _session_fail_on(config: pytest.Config) -> frozenset[str]:
-    if config.getoption("--queryspy-strict"):
-        return _ALL_KINDS
-    return config.stash[_FAIL_ON]
+    fail_on = config.stash[_FAIL_ON]
+    return fail_on | _N_PLUS_ONE if config.getoption("--queryspy-strict") else fail_on
 
 
 def _marker_fail_on(marker: pytest.Mark, fail_on: frozenset[str]) -> frozenset[str]:
     if marker.kwargs.get("allow_n_plus_one", False):
-        return frozenset()
+        return fail_on - _N_PLUS_ONE
     if "fail_on" in marker.kwargs:
         return _parse_fail_on(marker.kwargs["fail_on"])
     return fail_on
@@ -219,12 +226,15 @@ def _resolve_policy(item: pytest.Item) -> _Policy:
     updating = bool(config.getoption("--queryspy-baseline-update"))
     fail_on = _session_fail_on(config)
     threshold = DEFAULT_THRESHOLD
+    # Watched even in a test exempted from it, or its baseline entries go stale.
+    external_calls = CALL_IN_TRANSACTION in fail_on
 
     marker = item.get_closest_marker(_MARKER)
     if marker is not None:
         max_queries = marker.kwargs.get("max_queries", max_queries)
         threshold = marker.kwargs.get("threshold", threshold)
         fail_on = _marker_fail_on(marker, fail_on)
+        external_calls = external_calls or CALL_IN_TRANSACTION in fail_on
     return _Policy(
         max_queries=max_queries,
         # Rewriting the baseline is a recording run, not an enforcing one.
@@ -232,6 +242,7 @@ def _resolve_policy(item: pytest.Item) -> _Policy:
         threshold=threshold,
         capture_stacks=bool(config.getini("queryspy_capture_stacks")),
         orm_only=bool(config.getini("queryspy_orm_only")),
+        external_calls=external_calls,
         collect=config.getoption("--queryspy-report") is not None
         or _baseline_path(config) is not None,
     )
@@ -258,7 +269,9 @@ def _enforce(
     if baseline is not None:
         findings, _known = split_baseline(findings, baseline, root=root)
     if findings:
-        raise NPlusOneError("\n\n" + render_findings(findings))
+        only_calls = all(finding.kind == CALL_IN_TRANSACTION for finding in findings)
+        error: type[QuerySpyError] = CallInTransactionError if only_calls else NPlusOneError
+        raise error("\n\n" + render_findings(findings))
 
 
 @contextmanager
@@ -291,6 +304,7 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
             capture_stacks=policy.capture_stacks,
             keep_statements=policy.max_queries is not None,
             orm_only=policy.orm_only,
+            external_calls=policy.external_calls,
         ) as recorder,
         _follow(recorder, item),
     ):
@@ -466,8 +480,9 @@ def queryspy(request: pytest.FixtureRequest) -> Iterator[Recorder]:
     config = request.config
     capture = bool(config.getini("queryspy_capture_stacks"))
     orm_only = bool(config.getini("queryspy_orm_only"))
+    calls = CALL_IN_TRANSACTION in config.stash[_FAIL_ON]
     with (
-        record(capture_stacks=capture, orm_only=orm_only) as recorder,
+        record(capture_stacks=capture, orm_only=orm_only, external_calls=calls) as recorder,
         _follow(recorder, request.node),
     ):
         yield recorder

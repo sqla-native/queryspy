@@ -40,6 +40,7 @@ class MiddlewareCore:
         threshold: int = DEFAULT_THRESHOLD,
         budget: int | None = None,
         capture_stacks: bool = True,
+        external_calls: bool = False,
         add_headers: bool = True,
         logger: logging.Logger | None = None,
         on_report: Callable[[RequestReport], None] | None = None,
@@ -50,6 +51,7 @@ class MiddlewareCore:
         self.threshold = threshold
         self.budget = budget
         self.capture_stacks = capture_stacks
+        self.external_calls = external_calls
         self.add_headers = add_headers
         self.logger = logger or _LOGGER
         self.on_report = on_report

@@ -53,6 +53,7 @@ class QuerySpyMiddleware(MiddlewareCore):
         threshold: int = DEFAULT_THRESHOLD,
         budget: int | None = None,
         capture_stacks: bool = True,
+        external_calls: bool = False,
         add_headers: bool = True,
         logger: logging.Logger | None = None,
         on_report: Callable[[RequestReport], None] | None = None,
@@ -64,6 +65,7 @@ class QuerySpyMiddleware(MiddlewareCore):
             threshold=threshold,
             budget=budget,
             capture_stacks=capture_stacks,
+            external_calls=external_calls,
             add_headers=add_headers,
             logger=logger,
             on_report=on_report,
@@ -83,7 +85,9 @@ class QuerySpyMiddleware(MiddlewareCore):
             return
 
         started = time.perf_counter()
-        with record(capture_stacks=self.capture_stacks) as recorder:
+        with record(
+            capture_stacks=self.capture_stacks, external_calls=self.external_calls
+        ) as recorder:
             wrapped = self._wrap_send(send, recorder) if self.add_headers else send
             try:
                 await self.app(scope, receive, wrapped)

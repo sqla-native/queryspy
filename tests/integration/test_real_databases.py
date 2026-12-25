@@ -18,8 +18,10 @@ green with no Docker. To run them::
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Iterator
 
+import httpx
 import pytest
 from sqlalchemy import ForeignKey, String, create_engine, select, text
 from sqlalchemy.engine import Engine
@@ -364,3 +366,62 @@ def test_orm_only_reports_orm_loops_and_nothing_else(engine: Engine, session: Se
             session.get(User, user_id)
     assert [(f.kind, f.count) for f in spy.findings()] == [("repeated_statement", 3)]
     assert spy.core_records == []
+
+
+def test_the_server_agrees_that_the_transaction_was_idle(engine: Engine) -> None:
+    """``call_in_transaction`` is a claim about the server, so ask the server.
+
+    The outside world answers from another connection: what Postgres and MySQL
+    report about the caller at that moment is what the finding says.
+    """
+    postgres = engine.dialect.name == "postgresql"
+    own_id = "SELECT pg_backend_pid()" if postgres else "SELECT connection_id()"
+    # One row per connection that has a transaction open and is running nothing.
+    idle = (
+        "SELECT pid FROM pg_stat_activity WHERE state = 'idle in transaction'"
+        if postgres
+        else "SELECT trx_mysql_thread_id FROM information_schema.innodb_trx WHERE trx_query IS NULL"
+    )
+    seen: list[set[int]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        time.sleep(0.2)  # InnoDB refreshes that table at most every 0.1 seconds
+        with monitor.connect() as connection:
+            seen.append(set(connection.scalars(text(idle))))
+        return httpx.Response(200)
+
+    # InnoDB shows a transaction to an account that may see the process list.
+    url = engine.url if postgres else engine.url.set(username="root")
+    monitor = create_engine(url, isolation_level="AUTOCOMMIT")
+    client = httpx.Client(transport=httpx.MockTransport(answer))
+    with record(external_calls=True) as recorder, Session(engine) as session:
+        caller = session.scalar(text(own_id))
+        session.add(User(name="held", bio=""))
+        session.flush()
+        client.post("https://api.example.com/before-commit")
+        session.commit()
+        client.post("https://api.example.com/after-commit")
+    monitor.dispose()
+
+    assert [caller in ids for ids in seen] == [True, False]
+    calls = [f for f in recorder.findings() if f.kind == "call_in_transaction"]
+    assert [(f.label, f.count) for f in calls] == [("POST api.example.com", 1)]
+
+
+@pytest.mark.asyncio
+async def test_a_call_in_an_async_transaction(
+    backend: tuple[str, str, str], engine: Engine
+) -> None:
+    async_engine = create_async_engine(_url(backend[2]))
+    transport = httpx.MockTransport(lambda request: httpx.Response(200))
+    async with (
+        httpx.AsyncClient(transport=transport) as client,
+        AsyncSession(async_engine) as session,
+    ):
+        with record(external_calls=True) as recorder:
+            (await session.scalars(select(User))).all()
+            await client.get("https://api.example.com/")
+            await session.commit()
+            await client.get("https://api.example.com/")
+    await async_engine.dispose()
+    assert [(f.kind, f.count) for f in recorder.findings()] == [("call_in_transaction", 1)]

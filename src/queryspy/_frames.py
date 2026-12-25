@@ -20,7 +20,7 @@ import sysconfig
 from dataclasses import dataclass
 from types import FrameType
 
-__all__ = ["AppFrame", "capture_app_frame", "direct_caller"]
+__all__ = ["AppFrame", "calling_frame", "capture_app_frame", "direct_caller"]
 
 # Walking the whole stack on every query is the single largest cost in the hot
 # path, so cap it. Real application stacks put the offending line well within
@@ -169,6 +169,26 @@ def capture_app_frame() -> AppFrame | None:
         found = _walk(frame, roots)
         if found is not None:
             return found
+    return None
+
+
+def calling_frame() -> AppFrame | None:
+    """The application code behind an outside call, or ``None`` for a call that
+    SQLAlchemy made.
+
+    Some drivers speak HTTP, so running a query is itself a request. There
+    SQLAlchemy sits between the call and the application, and in async code the
+    stack is a greenlet that ends inside SQLAlchemy.
+    """
+    sqlalchemy_root = _roots()[0]
+    frame: FrameType | None = sys._getframe(1)
+    while frame is not None:
+        filename = frame.f_code.co_filename
+        if filename.startswith(sqlalchemy_root):
+            return None
+        if not _is_library_cached(filename):
+            return AppFrame(filename, frame.f_lineno, _function_name(frame))
+        frame = frame.f_back
     return None
 
 

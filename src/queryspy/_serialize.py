@@ -34,6 +34,11 @@ _RULES: dict[str, tuple[str, str]] = {
         "The same statement ran several times with different parameters. Fetch "
         "the rows in one statement instead.",
     ),
+    "call_in_transaction": (
+        "Outside call in an open transaction",
+        "An HTTP request was sent between a query and its commit, so the transaction "
+        "kept its connection and any row locks until the other side answered.",
+    ),
 }
 
 

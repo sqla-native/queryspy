@@ -45,6 +45,7 @@ N+1 detected: 11 queries for Project.tasks (lazy load)
 | `budget` | `None` | Warn when a request exceeds this many statements |
 | `threshold` | `2` | Repeats required before something is a finding |
 | `capture_stacks` | `True` | Attribute findings to your source lines |
+| `external_calls` | `False` | Report HTTP requests sent while a [transaction is open](detectors.md#call_in_transaction) |
 | `add_headers` | `True` | Add `x-queryspy-queries` / `x-queryspy-findings` |
 | `logger` | `logging.getLogger("queryspy")` | Where reports go |
 | `on_report` | `None` | Receive every `RequestReport` yourself |
