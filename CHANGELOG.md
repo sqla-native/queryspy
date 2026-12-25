@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-25
+
 ### Added
 
 - **A fourth finding, `call_in_transaction`: an HTTP request sent while a
@@ -453,6 +455,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.10.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.10.0
 [0.9.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.9.0
 [0.8.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.8.1
 [0.8.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.8.0
