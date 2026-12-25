@@ -75,6 +75,10 @@ dev = [
     # from another thread or task: proven against a real ASGI app and clients.
     "starlette>=1.0",
     "httpx2>=2.0",
+    # The clients whose calls are watched, so each hook runs against the real one.
+    "requests>=2.31",
+    "httpx>=0.27",
+    "aiohttp>=3.10",
 ]
 
 [tool.hatch.build.targets.wheel]

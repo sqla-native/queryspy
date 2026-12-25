@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **A fourth finding, `call_in_transaction`: an HTTP request sent while a
+  transaction is open.** Between a query and its commit the transaction keeps its
+  connection and any row locks, so a slow answer from the other side drains the
+  pool and blocks other writers. It is off until asked for: name it in
+  `queryspy_fail_on` or in the marker's `fail_on=`, use the new
+  `no_calls_in_transaction()`, or pass `external_calls=True` to `record()` or to
+  either middleware. It covers `requests`, `urllib3` (and with it `boto3`),
+  `httpx`, `httpx2` and `aiohttp`, sync and async. A test's own rollback
+  transaction, rows the test inserted beforehand, calls to this machine and an
+  in-process test client are not reported.
+
+### Changed
+
+- **`allow_n_plus_one=True` and `--queryspy-strict` are about N+1 only.** The
+  marker no longer switches off a kind that is not an N+1, and the flag adds the
+  N+1 kinds to the ones `queryspy_fail_on` names instead of replacing them.
+  Nothing changes for a suite that does not name `call_in_transaction`.
+
 ## [0.9.0] - 2026-12-18
 
 ### Changed

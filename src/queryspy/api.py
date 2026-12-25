@@ -1,4 +1,4 @@
-"""The public API: four context managers and two exceptions.
+"""The public API: context managers, and the exceptions they raise.
 
 All the assertions raise subclasses of ``AssertionError`` so pytest renders them
 the same way it renders a failed ``assert``.
@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
-from ._detect import DEFAULT_THRESHOLD
+from ._detect import CALL_IN_TRANSACTION, DEFAULT_THRESHOLD
 from ._recorder import Recorder, _resolve_session, pop_ignore, push_ignore, start, stop
 from ._report import render_findings, render_statements, render_timing
 
@@ -19,12 +19,14 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 __all__ = [
+    "CallInTransactionError",
     "NPlusOneError",
     "QueryCountError",
     "QuerySpyError",
     "assert_max_queries",
     "assert_num_queries",
     "ignore",
+    "no_calls_in_transaction",
     "no_n_plus_one",
     "record",
 ]
@@ -42,6 +44,10 @@ class NPlusOneError(QuerySpyError):
     """An N+1 access pattern was detected."""
 
 
+class CallInTransactionError(QuerySpyError):
+    """The outside world was called while a transaction was open."""
+
+
 @contextmanager
 def record(
     *,
@@ -49,6 +55,7 @@ def record(
     capture_stacks: bool = True,
     keep_statements: bool = False,
     orm_only: bool = False,
+    external_calls: bool = False,
 ) -> Iterator[Recorder]:
     """Record every statement issued inside the block.
 
@@ -59,13 +66,16 @@ def record(
     with its source line, in ``Recorder.statements``. ``orm_only=True`` keeps
     the scope before 0.7: only statements the ORM runs as ``SELECT`` are
     recorded, so loops of Core statements and ``text()`` reads go unreported.
-    The query count still covers everything.
+    The query count still covers everything. ``external_calls=True`` also wraps
+    the HTTP clients the application has imported, for the length of the block,
+    and reports a request sent while a transaction is open.
     """
     recorder = Recorder(
         capture_stacks=capture_stacks,
         session_filter=_resolve_session(session),
         keep_statements=keep_statements,
         orm_only=orm_only,
+        external_calls=external_calls,
     )
     start(recorder)
     try:
@@ -152,6 +162,16 @@ def no_n_plus_one(
     findings = recorder.findings(threshold=threshold)
     if findings:
         raise NPlusOneError("\n\n" + render_findings(findings))
+
+
+@contextmanager
+def no_calls_in_transaction(*, session: Session | AsyncSession | None = None) -> Iterator[Recorder]:
+    """Assert the block sends no HTTP request while it holds a transaction open."""
+    with record(session=session, external_calls=True) as recorder:
+        yield recorder
+    findings = [f for f in recorder.findings() if f.kind == CALL_IN_TRANSACTION]
+    if findings:
+        raise CallInTransactionError("\n\n" + render_findings(findings))
 
 
 def _y(count: int) -> str:

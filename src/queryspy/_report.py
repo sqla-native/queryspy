@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ._detect import Finding
+from ._detect import CALL_IN_TRANSACTION, Finding
 from ._hints import hint_for
 
 if TYPE_CHECKING:
@@ -25,6 +25,7 @@ _HEADLINES = {
     "lazy_load": "N+1 detected: {count} queries for {label} (lazy load)",
     "column_load": "N+1 detected: {count} column loads for {label}",
     "repeated_statement": "{count} identical queries",
+    "call_in_transaction": "outside call in an open transaction: {label} ({count}x)",
 }
 
 
@@ -39,7 +40,8 @@ def render_finding(finding: Finding) -> str:
     lines = [_HEADLINES[finding.kind].format(count=finding.count, label=finding.label)]
     if finding.frame is not None:
         lines.append(f"  triggered from {finding.frame}")
-    lines.append(f"  {_truncate(finding.sql)}")
+    lead = "last statement: " if finding.kind == CALL_IN_TRANSACTION else ""
+    lines.append(f"  {lead}{_truncate(finding.sql)}")
     lines.append(f"  fix: {hint_for(finding)}")
     return "\n".join(lines)
 

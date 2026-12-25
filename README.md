@@ -67,14 +67,16 @@ Queries there are still counted — only detection is suppressed.
 
 ## What it catches
 
-Three detectors, applied in order of precision. Each claims the queries it
-explains, so nothing is reported twice.
+Three detectors find an N+1. They are applied in order of precision, and each
+claims the queries it explains, so nothing is reported twice. A fourth finds HTTP
+requests sent while a transaction is open.
 
 | Detector | Catches |
 |---|---|
 | `lazy_load` | A relationship lazily loaded once per parent row |
 | `column_load` | A deferred column, or an attribute refreshed after commit, loaded per instance |
 | `repeated_statement` | The same statement executed N times — a `session.get()` loop, parents fetched one at a time, a Core `connection.execute()` or `text()` query in a loop, anything the ORM hooks cannot see |
+| `call_in_transaction` | A `requests`, `urllib3`, `httpx` or `aiohttp` call between a query and its commit, which keeps the connection and any row locks until the other side answers. [Off until you name it](https://sqla-native.github.io/queryspy/detectors/#call_in_transaction) |
 
 The third matters more than it looks. A loop of `await session.get(User, uid)`
 is not an ORM lazy load at all — no relationship-load hook will ever fire for
@@ -201,7 +203,8 @@ of expiring on every reformat. Entries that stop occurring get reported, and
 | `record()` | The recording window. `spy.query_count`, `spy.findings()`. |
 | `assert_num_queries(n)` | Exactly `n` statements. |
 | `assert_max_queries(n)` | At most `n` statements. |
-| `no_n_plus_one()` | No findings. |
+| `no_n_plus_one()` | No N+1. |
+| `no_calls_in_transaction()` | No HTTP request while a transaction is open. |
 
 Query counts are **statements that reached the driver**, flushes included — the
 same thing Django's `assertNumQueries` counts. Timing is available too
@@ -221,6 +224,7 @@ exception is never masked.
 | `queryspy_budget = 10` | Maximum statements per test; a failure lists the statements in order |
 | `queryspy_fail_on = n_plus_one` | The ini equivalent of `--queryspy-strict` |
 | `queryspy_fail_on = lazy_load,column_load` | Fail only on the listed finding kinds |
+| `queryspy_fail_on = n_plus_one,call_in_transaction` | Also fail on an HTTP request inside an open transaction |
 | `queryspy_capture_stacks = false` | Skip source attribution |
 | `queryspy_orm_only = true` | Report only ORM loops, as before 0.7 |
 | `queryspy` fixture | A live recorder, for tests that want to inspect queries themselves |
@@ -234,7 +238,7 @@ it stopped working rather than being ported.
 
 SQLAlchemy 2.0 added `do_orm_execute` and an `ORMExecuteState` that exposes
 lazy-load attribution as public API. `queryspy` is built entirely on that: no
-patching, no private imports, a few hundred lines.
+part of SQLAlchemy is patched, and no private import is used.
 
 That API also makes correctness possible in a way it wasn't before. Measured on
 SQLAlchemy 2.0.51:

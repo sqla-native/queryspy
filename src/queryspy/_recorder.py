@@ -35,18 +35,20 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Engine, TextClause, event
+from sqlalchemy import Connection, Engine, TextClause, event
 from sqlalchemy.orm import ORMExecuteState, Session
 
-from ._detect import DEFAULT_THRESHOLD, Finding, detect
-from ._frames import AppFrame, capture_app_frame, direct_caller
+from . import _clients
+from ._detect import DEFAULT_THRESHOLD, Finding, detect, detect_calls
+from ._frames import AppFrame, calling_frame, capture_app_frame, direct_caller
+from ._transactions import OpenTransactions
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from ._steps import TestSteps
 
-__all__ = ["ExecutedStatement", "QueryRecord", "Recorder", "SlowStatement"]
+__all__ = ["CallRecord", "ExecutedStatement", "QueryRecord", "Recorder", "SlowStatement"]
 
 _START_KEY = "_queryspy_started"
 
@@ -130,6 +132,18 @@ class QueryRecord:
         return " ".join(str(self.statement).split())
 
 
+@dataclass(frozen=True)
+class CallRecord:
+    """One call to the outside world made while a transaction was open."""
+
+    label: str
+    """The HTTP method and host. Never the path or the query string, which can
+    hold a token or a customer's id."""
+    sql: str
+    """The transaction's latest statement."""
+    frame: AppFrame | None
+
+
 @dataclass
 class Recorder:
     """Collects statements for one recording window."""
@@ -146,10 +160,14 @@ class Recorder:
     steps: TestSteps | None = None
     """Follows the test function this window covers, so a repeat is counted
     within one step of it. ``None`` counts over the whole window."""
+    external_calls: bool = False
+    """Also watch the HTTP clients, for calls made while a transaction is open."""
     orm_records: list[QueryRecord] = field(default_factory=list)
     core_records: list[QueryRecord] = field(default_factory=list)
     """Reads the application sent straight to a ``Connection``: Core
     statements and ``text()`` that never passed through a ``Session``."""
+    call_records: list[CallRecord] = field(default_factory=list)
+    transactions: OpenTransactions = field(default_factory=OpenTransactions, repr=False)
     statements: list[ExecutedStatement] = field(default_factory=list)
     cursor_count: int = 0
     db_duration_ms: float = 0.0
@@ -166,16 +184,26 @@ class Recorder:
 
     def findings(self, *, threshold: int = DEFAULT_THRESHOLD) -> list[Finding]:
         """Every problem visible in what has been recorded so far, worst first."""
-        return detect(
+        queries = detect(
             [*self.orm_records, *self.core_records],
             threshold=threshold,
             by_step=self.steps is not None,
         )
+        return [*queries, *detect_calls(self.call_records)]
 
     def _observe(self, statement: str, elapsed_ms: float) -> None:
         self.db_duration_ms += elapsed_ms
         if self.slowest is None or elapsed_ms > self.slowest.duration_ms:
             self.slowest = SlowStatement(sql=" ".join(statement.split()), duration_ms=elapsed_ms)
+
+    def _call(self, label: str, frame: AppFrame) -> None:
+        sql = self.transactions.last_statement(
+            step=_current_step([self]), session=self.session_filter
+        )
+        if sql is not None:
+            self.call_records.append(
+                CallRecord(label=label, sql=sql, frame=frame if self.capture_stacks else None)
+            )
 
     def _accepts(self, session: Session) -> bool:
         return self.session_filter is None or self.session_filter is session
@@ -229,6 +257,8 @@ def pop_ignore(previous: int) -> None:
 # threads may open their first window at the same moment.
 _registration_lock = threading.Lock()
 _registration_depth = 0
+_calls_depth = 0
+"""Windows that watch outside calls: those hooks exist only while one is open."""
 
 
 def _describe_entity(state: ORMExecuteState) -> str | None:
@@ -362,6 +392,10 @@ def _on_cursor_execute(
             recorder.statements.append(executed)
     for recorder in active:
         recorder.cursor_count += 1
+        if recorder.external_calls:
+            recorder.transactions.statement(
+                conn, " ".join(statement.split()), _current_step([recorder])
+            )
     # Stack the start time on the connection: one connection runs one statement
     # at a time, so this nests correctly without any correlation between layers.
     conn.info.setdefault(_START_KEY, []).append(time.perf_counter())
@@ -384,6 +418,42 @@ def _on_cursor_execute_done(
         recorder._observe(statement, elapsed_ms)
 
 
+def _watching() -> list[Recorder]:
+    return [rec for rec in _active.get() if rec.external_calls]
+
+
+def _on_connection_begin(conn: Connection) -> None:
+    for recorder in _watching():
+        recorder.transactions.connection_began(conn)
+
+
+def _on_session_begin(session: Session, transaction: Any, connection: Connection) -> None:
+    for recorder in _watching():
+        recorder.transactions.session_began(session, connection)
+
+
+def _on_external_call(method: str, host: str) -> None:
+    watching = _watching()
+    if not watching or _ignore_depth.get() > 0:
+        return
+    frame = calling_frame()
+    if frame is None:
+        return
+    for recorder in watching:
+        recorder._call(f"{method} {host}", frame)
+
+
+def _install_calls() -> None:
+    event.listen(Engine, "begin", _on_connection_begin)
+    event.listen(Session, "after_begin", _on_session_begin)
+
+
+def _uninstall_calls() -> None:
+    event.remove(Engine, "begin", _on_connection_begin)
+    event.remove(Session, "after_begin", _on_session_begin)
+    _clients.uninstall()
+
+
 def _install() -> None:
     event.listen(Session, "do_orm_execute", _on_orm_execute)
     event.listen(Engine, "before_execute", _on_core_execute)
@@ -400,11 +470,17 @@ def _uninstall() -> None:
 
 def start(recorder: Recorder) -> None:
     """Begin a recording window, installing listeners if this is the first."""
-    global _registration_depth
+    global _registration_depth, _calls_depth
     with _registration_lock:
         if _registration_depth == 0:
             _install()
         _registration_depth += 1
+        if recorder.external_calls:
+            if _calls_depth == 0:
+                _install_calls()
+            _calls_depth += 1
+            # Every time: a client may have been imported since the last window.
+            _clients.install(_on_external_call)
     _active.set((*_active.get(), recorder))
 
 
@@ -414,12 +490,16 @@ def stop(recorder: Recorder) -> None:
     Constitution rule 4: listeners must be fully removable. The test suite
     asserts ``event.contains`` is False after teardown.
     """
-    global _registration_depth
+    global _registration_depth, _calls_depth
     _active.set(tuple(other for other in _active.get() if other is not recorder))
     with _registration_lock:
         _registration_depth -= 1
         if _registration_depth == 0:
             _uninstall()
+        if recorder.external_calls:
+            _calls_depth -= 1
+            if _calls_depth == 0:
+                _uninstall_calls()
 
 
 def listeners_installed() -> bool:
@@ -429,4 +509,7 @@ def listeners_installed() -> bool:
         or event.contains(Engine, "before_execute", _on_core_execute)
         or event.contains(Engine, "before_cursor_execute", _on_cursor_execute)
         or event.contains(Engine, "after_cursor_execute", _on_cursor_execute_done)
+        or event.contains(Engine, "begin", _on_connection_begin)
+        or event.contains(Session, "after_begin", _on_session_begin)
+        or _clients.installed()
     )

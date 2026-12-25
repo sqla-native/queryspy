@@ -1,6 +1,6 @@
 """The detectors.
 
-Three of them, applied in order of precision. Each claims the records it
+Three find an N+1. They are applied in order of precision. Each claims the records it
 explains so the same queries are never reported twice:
 
 1. ``lazy_load``          - keyed on ``lazy_loaded_from`` (constitution rule 7)
@@ -17,13 +17,18 @@ A probe is left out of it: a statement with no ``FROM`` and no bound parameter,
 such as ``SELECT 1`` or ``SELECT now()``. Nothing in it depends on an item, so
 running it again is a ping, a clock read or a lock check, never one query per
 item (``is_probe``).
+
+A fourth, ``call_in_transaction``, is a different problem and works from its own
+records: calls to the outside world made while a transaction was open. One is
+enough to report. It is recorded only on request, and ``n_plus_one`` never means
+it.
 """
 
 from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -31,12 +36,26 @@ if TYPE_CHECKING:
     # Import-time only: _recorder imports detect() at runtime, and routing this
     # edge through TYPE_CHECKING keeps that from being a cycle.
     from ._frames import AppFrame
-    from ._recorder import QueryRecord
+    from ._recorder import CallRecord, QueryRecord
 
-__all__ = ["KINDS", "Finding", "detect", "is_probe", "normalize_literals"]
+__all__ = [
+    "CALL_IN_TRANSACTION",
+    "KINDS",
+    "N_PLUS_ONE_KINDS",
+    "Finding",
+    "detect",
+    "detect_calls",
+    "is_probe",
+    "normalize_literals",
+]
 
-KINDS = ("lazy_load", "column_load", "repeated_statement")
-"""Every finding kind, in detector order: most precise first."""
+N_PLUS_ONE_KINDS = ("lazy_load", "column_load", "repeated_statement")
+"""The kinds of N+1, in detector order: most precise first."""
+
+CALL_IN_TRANSACTION = "call_in_transaction"
+
+KINDS = (*N_PLUS_ONE_KINDS, CALL_IN_TRANSACTION)
+"""Every finding kind."""
 
 DEFAULT_THRESHOLD = 2
 """Two identical round trips is already the N+1 shape - one per parent row. A
@@ -192,5 +211,26 @@ def detect(
         records, remaining, "repeated_statement", _statement_key, threshold, claimed, by_step
     )
 
+    findings.sort(key=lambda f: (-f.count, f.label))
+    return findings
+
+
+def detect_calls(records: Iterable[CallRecord]) -> list[Finding]:
+    """One finding per host and place in the code that calls it."""
+    grouped: dict[tuple[str, str | None, str | None], list[CallRecord]] = defaultdict(list)
+    for record in records:
+        frame = record.frame
+        file, function = (None, None) if frame is None else (frame.filename, frame.function)
+        grouped[record.label, file, function].append(record)
+    findings = [
+        Finding(
+            kind=CALL_IN_TRANSACTION,
+            label=group[0].label,
+            count=len(group),
+            sql=group[0].sql,
+            frame=group[0].frame,
+        )
+        for group in grouped.values()
+    ]
     findings.sort(key=lambda f: (-f.count, f.label))
     return findings

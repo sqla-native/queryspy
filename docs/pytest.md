@@ -8,6 +8,7 @@ The plugin registers itself. There is nothing to add to `conftest.py`.
 from queryspy import (
     assert_max_queries,
     assert_num_queries,
+    no_calls_in_transaction,
     no_n_plus_one,
     record,
 )
@@ -17,7 +18,8 @@ from queryspy import (
 | --- | --- |
 | `assert_num_queries(n)` | Exactly `n` statements |
 | `assert_max_queries(n)` | At most `n` statements |
-| `no_n_plus_one()` | No findings |
+| `no_n_plus_one()` | No N+1 |
+| `no_calls_in_transaction()` | No HTTP request while a [transaction is open](detectors.md#call_in_transaction) |
 | `record()` | Just record; inspect `query_count` and `findings()` yourself |
 
 Counts are **statements that reached the driver**, flushes included — the same
@@ -62,6 +64,7 @@ def test_admin_report(session): ...
 | `--queryspy-report-format` | `auto` (default), `json`, or `sarif` |
 | `queryspy_fail_on = n_plus_one` | The ini equivalent of `--queryspy-strict` |
 | `queryspy_fail_on = lazy_load,column_load` | Fail only on the listed finding kinds (see below) |
+| `queryspy_fail_on = n_plus_one,call_in_transaction` | Also fail on an HTTP request sent while a [transaction is open](detectors.md#call_in_transaction) |
 | `queryspy_budget = 10` | Maximum statements per test |
 | `queryspy_capture_stacks = false` | Skip source attribution |
 | `queryspy_orm_only = true` | Record only what the ORM runs as a `SELECT`, the scope before 0.7: loops of Core statements and `text()` reads are not reported |
@@ -78,8 +81,8 @@ queryspy_budget = 25
 ### Gating on some kinds only
 
 `queryspy_fail_on` also takes a comma-separated list of
-[finding kinds](detectors.md): `lazy_load`, `column_load` and
-`repeated_statement`. Only those fail a test; the others are still recorded,
+[finding kinds](detectors.md): `lazy_load`, `column_load`,
+`repeated_statement` and `call_in_transaction`. Only those fail a test; the others are still recorded,
 so they show up in a report and can be baselined.
 
 ```toml
@@ -91,8 +94,8 @@ queryspy_fail_on = "lazy_load,column_load"
 
 That is the adoption path the detectors' precision suggests: `lazy_load` and
 `column_load` are rarely wrong, while `repeated_statement` also counts lookups
-that a shared test session makes look identical. `--queryspy-strict` always
-gates on every kind, and an unknown name is a usage error, so a typo cannot
+that a shared test session makes look identical. `--queryspy-strict` gates on
+every kind of N+1 on top of the ones listed, and an unknown name is a usage error, so a typo cannot
 quietly turn the gate off.
 
 !!! tip "Cost"

@@ -23,6 +23,23 @@ why it rotted, and it is the first rule below.
   need reaching into `sqlalchemy.orm.*` privates, the feature is wrong, not the
   rule.
 
+- **HTTP clients are the one thing queryspy wraps** (`_clients.py`), only for
+  `call_in_transaction`, only while a window asks for it, and one documented
+  method per client where the client has one. None of them has a hook that covers
+  every session in the process. Measured and dropped: `sys.addaudithook` cannot
+  be removed, which breaks the removal rule below, and does not see a request
+  sent over an open connection; the time a transaction sits idle means nothing
+  in a test, where a mock answers at once. The original goes back when the last
+  window closes, someone else's patch is never undone, and an error in the hook
+  never reaches the call. This is not a precedent for wrapping SQLAlchemy.
+
+- **An open transaction is the session's, not the connection's**
+  (`_transactions.py`). Under a test's outer rollback transaction the connection
+  never commits, and reporting on it would flag every correct test of that kind.
+  State is read when the call happens and never tracked through end events, so
+  nothing can go stale. The transaction must have begun in the window, and its
+  latest statement must come from the same task or thread and the same step.
+
 - **`lazy_loaded_from` is the ONLY valid lazy-load discriminator.** Measured on
   SQLAlchemy 2.0.51:
 
@@ -124,7 +141,10 @@ Every one of these must stay silent: a single query, `selectinload`,
 `lazy="selectin"` loaded over a batch of parents, bulk inserts, autoflush
 INSERTs preceding a SELECT, a repeated probe: a statement with no `FROM`
 and no bound parameter, such as `SELECT 1`, which cannot depend on an item, and
-the same call made twice in sequence in a test.
+the same call made twice in sequence in a test. For `call_in_transaction`: a call
+outside the transaction, a commit under a test's rollback transaction, a call
+after rows the test itself inserted, an in-process test client, this machine, and
+a driver that speaks HTTP.
 
 When in doubt, do not report. A missed N+1 costs the user some latency; a false
 alarm costs the library its credibility.
@@ -157,7 +177,10 @@ the one ecosystem that already has working tools.
 - `assert_num_queries(n)` / `assert_max_queries(n)` — count **statements that
   reached the driver**, flushes included, which is what Django's
   `assertNumQueries` counts.
-- `no_n_plus_one()` — fails on any finding.
+- `no_n_plus_one()` — fails on any N+1.
+- `no_calls_in_transaction()` — fails on an HTTP request sent while a transaction
+  is open. `call_in_transaction` is never part of `n_plus_one` or
+  `--queryspy-strict`: a suite turns it on by name.
 - `Recorder.findings(threshold=...)` / `Recorder.query_count`.
 - pytest: the `queryspy` fixture, `@pytest.mark.queryspy(...)`,
   `--queryspy-strict`, the `--queryspy-baseline` options (`-update` may add

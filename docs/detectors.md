@@ -1,13 +1,15 @@
 # What it catches
 
-Three detectors, applied in order of precision. Each **claims** the queries it
-explains, so the same round trips are never reported twice.
+Three detectors find an N+1. They are applied in order of precision, and each
+**claims** the queries it explains, so the same round trips are never reported
+twice. A fourth, off until you ask for it, finds a different problem.
 
 | Detector | Signal | Catches |
 | --- | --- | --- |
 | `lazy_load` | `ORMExecuteState.lazy_loaded_from` is set | A relationship lazily loaded once per parent row |
 | `column_load` | `is_column_load` alone | A deferred column, or an attribute refreshed after commit, loaded per instance |
 | `repeated_statement` | Identical SQL template repeated | Everything the ORM hooks cannot see |
+| [`call_in_transaction`](#call_in_transaction) | An HTTP client is called while a transaction is open | A payment, an email or an S3 upload between a query and its commit |
 
 The default threshold is **2**: two identical round trips is already the N+1
 shape, one per parent row. A higher default would let a two-item collection slip
@@ -94,6 +96,84 @@ Suites that adopted queryspy before 0.7 and are not ready for the Core and
 `text()` loops yet can keep the old scope with `queryspy_orm_only = true` (or
 `record(orm_only=True)`): only statements the ORM runs as a `SELECT` are
 recorded. The query count and budgets still cover every statement.
+
+## call_in_transaction
+
+A transaction starts at the first query and lasts until the commit. Whatever
+happens in between, it keeps its connection and every row it locked:
+
+```python
+def pay(session, order_id):
+    order = session.get(Order, order_id, with_for_update=True)
+    requests.post("https://api.example.com/charges", json=...)  # up to 30 seconds
+    order.paid = True
+    session.commit()
+```
+
+While the other side is thinking, the database shows this connection as `idle in
+transaction`. When it slows down, every request like this one holds a connection,
+and the pool runs out for requests that never call it.
+
+```
+outside call in an open transaction: POST api.example.com (1x)
+  triggered from app/payments.py:12 in pay()
+  last statement: SELECT "order".id, "order".paid FROM "order" WHERE ...
+  fix: call it before the first query or after session.commit(): until it answers,
+  the transaction keeps its connection and any row locks
+```
+
+One call is enough to report; `threshold` does not apply.
+
+### Turning it on
+
+It is not an N+1, so `--queryspy-strict` and `n_plus_one` do not include it. Name
+it:
+
+```toml
+[tool.pytest.ini_options]
+queryspy_fail_on = "n_plus_one,call_in_transaction"
+```
+
+or check one block:
+
+```python
+from queryspy import no_calls_in_transaction
+
+with no_calls_in_transaction():
+    pay(session, order_id)
+```
+
+`record(external_calls=True)` records without failing, and both middlewares take
+`external_calls=True`.
+
+### Which clients
+
+`requests`, `urllib3`, `httpx`, `httpx2` and `aiohttp`, sync and async, and what is
+built on them: `boto3` goes through `urllib3`. None of these has a hook that covers
+the whole process, so queryspy wraps one method of each for as long as a window is
+open and puts the original back afterwards. A client is only wrapped if your
+application has already imported it.
+
+Only the method and the host are reported. The path and the query string can hold
+a token or a customer's id, so they are never recorded.
+
+A mocked call is seen too, with `responses`, `respx`, `pytest-httpx` or
+`httpx.MockTransport`. The exception is a mock that replaces the very method
+queryspy wraps, `requests_mock` for one: start it in a fixture, not inside the
+test, so that queryspy wraps the mock.
+
+### What it leaves out
+
+- a call before the first query, or after a commit, a rollback or a close
+- the transaction that wraps a test in order to roll it back: the session's own
+  commit is what counts
+- rows the test inserted before it called your code, which is an earlier
+  [step](#repeats-are-counted-per-step-of-a-test)
+- a transaction another task or thread holds, so a call handed to
+  `asyncio.gather()` or to a worker thread is missed
+- an engine or connection in `AUTOCOMMIT`, where nothing is held
+- `localhost`, loopback addresses and in-process transports such as `TestClient`
+- a database driver that speaks HTTP: there the request is the query
 
 ## Repeats are counted per step of a test
 

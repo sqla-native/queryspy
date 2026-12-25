@@ -41,10 +41,18 @@ def _repeated_hint(finding: Finding) -> str:
     )
 
 
+def _call_hint(finding: Finding) -> str:
+    return (
+        "call it before the first query or after session.commit(): until it answers, "
+        "the transaction keeps its connection and any row locks"
+    )
+
+
 _HINTS = {
     "lazy_load": _relationship_hint,
     "column_load": _column_hint,
     "repeated_statement": _repeated_hint,
+    "call_in_transaction": _call_hint,
 }
 
 
