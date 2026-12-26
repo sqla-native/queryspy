@@ -41,6 +41,7 @@ from sqlalchemy import Connection, Engine, TextClause, event, inspect
 from sqlalchemy.orm import ORMExecuteState, Session
 
 from . import _clients, _writes
+from ._blocking import blocked_function
 from ._cartesian import joined_side_by_side
 from ._detect import (
     DEFAULT_THRESHOLD,
@@ -48,9 +49,11 @@ from ._detect import (
     detect,
     detect_calls,
     detect_cartesian,
+    detect_events,
     detect_writes,
 )
 from ._frames import AppFrame, calling_frame, capture_app_frame, direct_caller
+from ._kinds import BLOCKING_QUERY, CALL_IN_TRANSACTION, CARTESIAN_LOAD, WRITE_LOOP
 from ._sql import render
 from ._transactions import OpenTransactions
 
@@ -62,6 +65,7 @@ if TYPE_CHECKING:
 __all__ = [
     "CallRecord",
     "CartesianRecord",
+    "EventRecord",
     "ExecutedStatement",
     "QueryRecord",
     "Recorder",
@@ -185,6 +189,16 @@ class CartesianRecord:
     frame: AppFrame | None
 
 
+@dataclass(frozen=True)
+class EventRecord:
+    """One thing that is a problem the first time it happens."""
+
+    kind: str
+    label: str
+    sql: str
+    frame: AppFrame | None
+
+
 @dataclass
 class Recorder:
     """Collects statements for one recording window."""
@@ -201,12 +215,8 @@ class Recorder:
     steps: TestSteps | None = None
     """Follows the test function this window covers, so a repeat is counted
     within one step of it. ``None`` counts over the whole window."""
-    external_calls: bool = False
-    """Also watch the HTTP clients, for calls made while a transaction is open."""
-    write_loops: bool = False
-    """Also record writes, for a statement that writes one row at a time."""
-    cartesian_loads: bool = False
-    """Also record queries that join two collections side by side."""
+    kinds: frozenset[str] = frozenset()
+    """What to look for besides an N+1, which is always recorded."""
     orm_records: list[QueryRecord] = field(default_factory=list)
     core_records: list[QueryRecord] = field(default_factory=list)
     """Reads the application sent straight to a ``Connection``: Core
@@ -214,6 +224,7 @@ class Recorder:
     call_records: list[CallRecord] = field(default_factory=list)
     write_records: list[QueryRecord] = field(default_factory=list)
     cartesian_records: list[CartesianRecord] = field(default_factory=list)
+    event_records: list[EventRecord] = field(default_factory=list)
     test_loops: bool = False
     """Also report a repeat whose loop is in the test. Needs ``steps``."""
     transactions: OpenTransactions = field(default_factory=OpenTransactions, repr=False)
@@ -240,6 +251,7 @@ class Recorder:
             *detect(reads, threshold=threshold, by_step=by_step),
             *detect_writes(writes, threshold=threshold, by_step=by_step),
             *detect_cartesian(self.cartesian_records),
+            *detect_events(self.event_records),
             *detect_calls(self.call_records),
         ]
 
@@ -253,6 +265,11 @@ class Recorder:
             if record.step not in asked_for:
                 asked_for[record.step] = steps.is_asked_for_in_a_loop(record.step)
         return [record for record in records if not asked_for[record.step]]
+
+    def _wants(self, kind: str) -> bool:
+        """Whether to record a kind that is known without its session, and that a
+        recorder narrowed to one session therefore cannot claim."""
+        return kind in self.kinds and self.session_filter is None
 
     def _observe(self, statement: str, elapsed_ms: float) -> None:
         self.db_duration_ms += elapsed_ms
@@ -524,7 +541,7 @@ def _on_direct_read(statement: Any, parameters: Any) -> None:
 def _on_write(conn: Connection, statement: Any, parameters: Any, *, many: bool) -> None:
     """Record a write of one row, whether a flush, the session or a connection
     sent it: whichever it was, the loop to fix is in the application."""
-    listeners = [rec for rec in _active.get() if rec.write_loops and rec.session_filter is None]
+    listeners = [rec for rec in _active.get() if rec._wants(WRITE_LOOP)]
     if not listeners or _ignore_depth.get() > 0 or not _writes.is_single_write(statement, many):
         return
     if _writes.is_repeated_in_flush(render(statement)):
@@ -547,9 +564,7 @@ def _on_write(conn: Connection, statement: Any, parameters: Any, *, many: bool) 
 
 def _on_compiled(compiled: Any, statement: str) -> None:
     """Record a query that joins two collections side by side."""
-    # What was joined is known here, where the session that asked is not, so a
-    # recorder narrowed to one session cannot claim it.
-    listeners = [rec for rec in _active.get() if rec.cartesian_loads and rec.session_filter is None]
+    listeners = [rec for rec in _active.get() if rec._wants(CARTESIAN_LOAD)]
     if not listeners or _ignore_depth.get() > 0:
         return
     label = joined_side_by_side(compiled)
@@ -559,6 +574,25 @@ def _on_compiled(compiled: Any, statement: str) -> None:
     record = CartesianRecord(label=label, sql=" ".join(statement.split()), frame=frame)
     for recorder in listeners:
         recorder.cartesian_records.append(record)
+
+
+def _on_blocking_query(conn: Connection, statement: str) -> None:
+    """Record a query that stops the event loop until the database answers."""
+    listeners = [rec for rec in _active.get() if rec._wants(BLOCKING_QUERY)]
+    if not listeners or _ignore_depth.get() > 0 or conn.dialect.is_async:
+        return
+    steps = next((rec.steps for rec in listeners if rec.steps is not None), None)
+    function = blocked_function(None if steps is None else steps.is_test_code)
+    if function is None:
+        return
+    _add_event(listeners, BLOCKING_QUERY, function, statement)
+
+
+def _add_event(listeners: list[Recorder], kind: str, label: str, statement: str) -> None:
+    frame = capture_app_frame() if any(rec.capture_stacks for rec in listeners) else None
+    record = EventRecord(kind=kind, label=label, sql=" ".join(statement.split()), frame=frame)
+    for recorder in listeners:
+        recorder.event_records.append(record)
 
 
 def _on_driver_sql(conn: Connection, statement: str, parameters: Any, *, many: bool) -> None:
@@ -586,6 +620,7 @@ def _on_cursor_execute(
         _on_driver_sql(conn, statement, parameters, many=executemany)
     else:
         _on_compiled(compiled, statement)
+    _on_blocking_query(conn, statement)
     keeping = [rec for rec in active if rec.keep_statements]
     if keeping:
         frame = capture_app_frame() if any(rec.capture_stacks for rec in keeping) else None
@@ -594,7 +629,7 @@ def _on_cursor_execute(
             recorder.statements.append(executed)
     for recorder in active:
         recorder.cursor_count += 1
-        if recorder.external_calls:
+        if CALL_IN_TRANSACTION in recorder.kinds:
             recorder.transactions.statement(
                 conn, " ".join(statement.split()), _current_step([recorder])
             )
@@ -621,7 +656,7 @@ def _on_cursor_execute_done(
 
 
 def _watching() -> list[Recorder]:
-    return [rec for rec in _active.get() if rec.external_calls]
+    return [rec for rec in _active.get() if CALL_IN_TRANSACTION in rec.kinds]
 
 
 def _on_connection_begin(conn: Connection) -> None:
@@ -687,7 +722,7 @@ def start(recorder: Recorder) -> None:
         if _registration_depth == 0:
             _install()
         _registration_depth += 1
-        if recorder.external_calls:
+        if CALL_IN_TRANSACTION in recorder.kinds:
             if _calls_depth == 0:
                 _install_calls()
             _calls_depth += 1
@@ -708,7 +743,7 @@ def stop(recorder: Recorder) -> None:
         _registration_depth -= 1
         if _registration_depth == 0:
             _uninstall()
-        if recorder.external_calls:
+        if CALL_IN_TRANSACTION in recorder.kinds:
             _calls_depth -= 1
             if _calls_depth == 0:
                 _uninstall_calls()

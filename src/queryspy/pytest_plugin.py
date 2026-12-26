@@ -13,7 +13,7 @@ that uses neither pays nothing.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Generator, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import cache
@@ -30,28 +30,14 @@ from ._baseline import prune as prune_baseline
 from ._baseline import save as save_baseline
 from ._baseline import split as split_baseline
 from ._baseline import stale as stale_entries
-from ._detect import (
-    CALL_IN_TRANSACTION,
-    CARTESIAN_LOAD,
-    DEFAULT_THRESHOLD,
-    KINDS,
-    N_PLUS_ONE_KINDS,
-    WRITE_LOOP,
-    Finding,
-)
+from ._detect import DEFAULT_THRESHOLD, Finding
 from ._frames import AppFrame
+from ._kinds import KINDS, N_PLUS_ONE_KINDS, parse_kinds
 from ._recorder import Recorder
 from ._report import render_findings, render_statements
 from ._serialize import to_json, to_sarif
 from ._steps import TestSteps
-from .api import (
-    CallInTransactionError,
-    CartesianLoadError,
-    NPlusOneError,
-    QueryCountError,
-    QuerySpyError,
-    record,
-)
+from .api import QueryCountError, error_for, record
 
 __all__ = ["queryspy"]
 
@@ -154,7 +140,7 @@ def pytest_configure(config: pytest.Config) -> None:
         "per-test query budget and N+1 policy.",
     )
     try:
-        config.stash[_FAIL_ON] = _parse_fail_on(config.getini("queryspy_fail_on"))
+        config.stash[_FAIL_ON] = parse_kinds(config.getini("queryspy_fail_on"))
     except ValueError as error:
         raise pytest.UsageError(f"queryspy_fail_on: {error}") from None
     path = _baseline_path(config)
@@ -178,29 +164,6 @@ def _check_prune(config: pytest.Config, path: Path | None) -> None:
 def _baseline_path(config: pytest.Config) -> Path | None:
     raw = config.getoption("--queryspy-baseline")
     return None if raw is None else Path(str(raw))
-
-
-def _parse_fail_on(value: str | Iterable[str]) -> frozenset[str]:
-    """The finding kinds a ``fail_on`` value gates on.
-
-    ``none`` gates on nothing, ``n_plus_one`` on every kind of N+1, and anything
-    else is a comma-separated string or an iterable of kind names. An unknown name
-    raises ``ValueError``, so a typo cannot quietly turn the gate off.
-    """
-    names = value.split(",") if isinstance(value, str) else list(value)
-    kinds: set[str] = set()
-    for raw in names:
-        name = raw.strip()
-        if name in ("", "none"):
-            continue
-        if name == "n_plus_one":
-            kinds |= _N_PLUS_ONE
-        elif name in KINDS:
-            kinds.add(name)
-        else:
-            expected = ", ".join(("none", "n_plus_one", *KINDS))
-            raise ValueError(f"unknown value {name!r}; expected one of {expected}")
-    return frozenset(kinds)
 
 
 @dataclass(frozen=True)
@@ -236,7 +199,7 @@ def _marker_fail_on(marker: pytest.Mark, fail_on: frozenset[str]) -> frozenset[s
     if marker.kwargs.get("allow_n_plus_one", False):
         return fail_on - _N_PLUS_ONE
     if "fail_on" in marker.kwargs:
-        return _parse_fail_on(marker.kwargs["fail_on"])
+        return parse_kinds(marker.kwargs["fail_on"])
     return fail_on
 
 
@@ -268,25 +231,6 @@ def _resolve_policy(item: pytest.Item) -> _Policy:
     )
 
 
-def _options(watched: frozenset[str]) -> dict[str, Any]:
-    """What to ask ``record()`` for, so that it can find these kinds."""
-    return {
-        "external_calls": CALL_IN_TRANSACTION in watched,
-        "write_loops": WRITE_LOOP in watched,
-        "cartesian_loads": CARTESIAN_LOAD in watched,
-    }
-
-
-def _error_for(kinds: set[str]) -> type[QuerySpyError]:
-    if kinds & {*N_PLUS_ONE_KINDS, WRITE_LOOP}:
-        return NPlusOneError
-    if kinds == {CARTESIAN_LOAD}:
-        return CartesianLoadError
-    if kinds == {CALL_IN_TRANSACTION}:
-        return CallInTransactionError
-    return QuerySpyError
-
-
 def _enforce(
     recorder: Recorder,
     policy: _Policy,
@@ -308,7 +252,7 @@ def _enforce(
     if baseline is not None:
         findings, _known = split_baseline(findings, baseline, root=root)
     if findings:
-        raise _error_for({finding.kind for finding in findings})("\n\n" + render_findings(findings))
+        raise error_for({finding.kind for finding in findings})("\n\n" + render_findings(findings))
 
 
 def _test_files(config: pytest.Config) -> Callable[[str], bool]:
@@ -365,7 +309,7 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
             capture_stacks=policy.capture_stacks,
             keep_statements=policy.max_queries is not None,
             orm_only=policy.orm_only,
-            **_options(policy.watched),
+            kinds=policy.watched,
         ) as recorder,
         _follow(recorder, item),
     ):
@@ -541,9 +485,9 @@ def queryspy(request: pytest.FixtureRequest) -> Iterator[Recorder]:
     config = request.config
     capture = bool(config.getini("queryspy_capture_stacks"))
     orm_only = bool(config.getini("queryspy_orm_only"))
-    options = _options(config.stash[_FAIL_ON])
+    kinds = config.stash[_FAIL_ON]
     with (
-        record(capture_stacks=capture, orm_only=orm_only, **options) as recorder,
+        record(capture_stacks=capture, orm_only=orm_only, kinds=kinds) as recorder,
         _follow(recorder, request.node),
     ):
         yield recorder

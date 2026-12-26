@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Awaitable, Callable, MutableMapping
+from collections.abc import Awaitable, Callable, Iterable, MutableMapping
 from typing import Any
 
 from ._detect import DEFAULT_THRESHOLD
@@ -53,6 +53,7 @@ class QuerySpyMiddleware(MiddlewareCore):
         threshold: int = DEFAULT_THRESHOLD,
         budget: int | None = None,
         capture_stacks: bool = True,
+        kinds: str | Iterable[str] = (),
         external_calls: bool = False,
         write_loops: bool = False,
         cartesian_loads: bool = False,
@@ -67,6 +68,7 @@ class QuerySpyMiddleware(MiddlewareCore):
             threshold=threshold,
             budget=budget,
             capture_stacks=capture_stacks,
+            kinds=kinds,
             external_calls=external_calls,
             write_loops=write_loops,
             cartesian_loads=cartesian_loads,
@@ -89,12 +91,7 @@ class QuerySpyMiddleware(MiddlewareCore):
             return
 
         started = time.perf_counter()
-        with record(
-            capture_stacks=self.capture_stacks,
-            external_calls=self.external_calls,
-            write_loops=self.write_loops,
-            cartesian_loads=self.cartesian_loads,
-        ) as recorder:
+        with record(capture_stacks=self.capture_stacks, kinds=self.kinds) as recorder:
             wrapped = self._wrap_send(send, recorder) if self.add_headers else send
             try:
                 await self.app(scope, receive, wrapped)

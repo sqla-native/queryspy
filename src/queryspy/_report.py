@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ._detect import CALL_IN_TRANSACTION, Finding
+from ._detect import Finding
 from ._hints import hint_for
+from ._kinds import CALL_IN_TRANSACTION
 
 if TYPE_CHECKING:
     from ._recorder import ExecutedStatement, SlowStatement
@@ -27,6 +28,7 @@ _HEADLINES = {
     "repeated_statement": "{count} identical queries",
     "write_loop": "write loop: {count} single-row statements for {label}",
     "cartesian_load": "cartesian load: {label} joined side by side in one query ({count}x)",
+    "blocking_query": "blocking query: async def {label}() holds up the event loop ({count}x)",
     "call_in_transaction": "outside call in an open transaction: {label} ({count}x)",
 }
 

@@ -155,18 +155,18 @@ class TestSteps:
         """
         if step is None:
             return False
-        application = [place for place in step.path if not self._is_test_code(place[0])]
+        application = [place for place in step.path if not self.is_test_code(place[0])]
         functions = {code for code, _ in application}
         if len(functions) < len(application) or any(is_in_loop(*place) for place in application):
             return False
-        tests = [place for place in step.path if self._is_test_code(place[0])]
+        tests = [place for place in step.path if self.is_test_code(place[0])]
         if tests and not application and tests[0][0] not in self._own:
             return True
         if step.offset is not None:
             tests.append((self._code, step.offset))
         return any(is_in_loop(*place) for place in tests)
 
-    def _is_test_code(self, code: CodeType) -> bool:
+    def is_test_code(self, code: CodeType) -> bool:
         return code in self._own or self._is_test_file(code.co_filename)
 
     def close(self) -> None:

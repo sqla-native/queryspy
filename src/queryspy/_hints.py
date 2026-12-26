@@ -69,12 +69,20 @@ def _cartesian_hint(finding: Finding) -> str:
     )
 
 
+def _blocking_hint(finding: Finding) -> str:
+    return (
+        "await it through an AsyncSession, or run the function that queries in a "
+        "thread: await asyncio.to_thread(...)"
+    )
+
+
 _HINTS = {
     "lazy_load": _relationship_hint,
     "column_load": _column_hint,
     "repeated_statement": _repeated_hint,
     "write_loop": _write_hint,
     "cartesian_load": _cartesian_hint,
+    "blocking_query": _blocking_hint,
     "call_in_transaction": _call_hint,
 }
 

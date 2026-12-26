@@ -193,6 +193,22 @@ def call_path(until: CodeType) -> tuple[tuple[tuple[CodeType, int], ...], FrameT
     return tuple(path), None
 
 
+def application_codes(*, unless_under: str) -> list[CodeType]:
+    """The functions of the application on the stack, innermost first, or none
+    when a function called ``unless_under`` is on it."""
+    codes: list[CodeType] = []
+    for start in chain((sys._getframe(1),), _greenlet_frames()):
+        frame: FrameType | None = start
+        while frame is not None:
+            code = frame.f_code
+            if code.co_name == unless_under:
+                return []
+            if not _is_library_cached(code.co_filename):
+                codes.append(code)
+            frame = frame.f_back
+    return codes
+
+
 def calling_frame() -> AppFrame | None:
     """The application code behind an outside call, or ``None`` for a call that
     SQLAlchemy made.

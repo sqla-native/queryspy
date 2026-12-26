@@ -16,6 +16,7 @@ from ._frames import AppFrame
 from ._recorder import (
     CallRecord,
     CartesianRecord,
+    EventRecord,
     ExecutedStatement,
     QueryRecord,
     Recorder,
@@ -24,6 +25,7 @@ from ._recorder import (
 from ._report import render_finding, render_findings, render_statements
 from ._serialize import to_dict, to_json, to_sarif
 from .api import (
+    BlockingQueryError,
     CallInTransactionError,
     CartesianLoadError,
     NPlusOneError,
@@ -40,10 +42,12 @@ from .api import (
 __all__ = [
     "DEFAULT_THRESHOLD",
     "AppFrame",
+    "BlockingQueryError",
     "CallInTransactionError",
     "CallRecord",
     "CartesianLoadError",
     "CartesianRecord",
+    "EventRecord",
     "ExecutedStatement",
     "Finding",
     "NPlusOneError",

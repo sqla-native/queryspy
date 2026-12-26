@@ -43,6 +43,11 @@ _RULES: dict[str, tuple[str, str]] = {
         "The query returns a row for every pair of their items, so its size is their "
         "product. Load all but one of them with selectinload().",
     ),
+    "blocking_query": (
+        "Blocking query in async code",
+        "A synchronous driver was used inside an async function, so the event loop served "
+        "nothing else until the database answered.",
+    ),
     "call_in_transaction": (
         "Outside call in an open transaction",
         "An HTTP request was sent between a query and its commit, so the transaction "

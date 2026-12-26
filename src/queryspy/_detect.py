@@ -22,10 +22,10 @@ Two more work from records of their own and are off until asked for:
 ``write_loop``, the same thing done with writes, and ``cartesian_load``, one
 query that joins two collections side by side.
 
-The last, ``call_in_transaction``, is a different problem and works from its own
-records: calls to the outside world made while a transaction was open. One is
-enough to report. It is recorded only on request, and ``n_plus_one`` never means
-it.
+The others are different problems, and one of each is enough to report:
+``call_in_transaction``, a call to the outside world made while a transaction was
+open, and ``blocking_query``, a query that stops the event loop. They are
+recorded only on request, and ``n_plus_one`` never means them.
 """
 
 from __future__ import annotations
@@ -37,40 +37,27 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from ._batches import is_batched
+from ._kinds import CALL_IN_TRANSACTION, CARTESIAN_LOAD, KINDS, WRITE_LOOP
 from ._writes import describe, writes_on_purpose
 
 if TYPE_CHECKING:
     # Import-time only: _recorder imports detect() at runtime, and routing this
     # edge through TYPE_CHECKING keeps that from being a cycle.
     from ._frames import AppFrame
-    from ._recorder import CallRecord, CartesianRecord, QueryRecord
+    from ._recorder import CallRecord, CartesianRecord, EventRecord, QueryRecord
 
-    EventRecord = CallRecord | CartesianRecord
+    Placed = CallRecord | CartesianRecord | EventRecord
 
 __all__ = [
-    "CALL_IN_TRANSACTION",
-    "CARTESIAN_LOAD",
-    "KINDS",
-    "N_PLUS_ONE_KINDS",
-    "WRITE_LOOP",
     "Finding",
     "detect",
     "detect_calls",
     "detect_cartesian",
+    "detect_events",
     "detect_writes",
     "is_probe",
     "normalize_literals",
 ]
-
-N_PLUS_ONE_KINDS = ("lazy_load", "column_load", "repeated_statement")
-"""The kinds of N+1, in detector order: most precise first."""
-
-WRITE_LOOP = "write_loop"
-CARTESIAN_LOAD = "cartesian_load"
-CALL_IN_TRANSACTION = "call_in_transaction"
-
-KINDS = (*N_PLUS_ONE_KINDS, WRITE_LOOP, CARTESIAN_LOAD, CALL_IN_TRANSACTION)
-"""Every finding kind."""
 
 DEFAULT_THRESHOLD = 2
 """Two identical round trips is already the N+1 shape - one per parent row. A
@@ -263,19 +250,27 @@ def detect_writes(records: list[QueryRecord], *, threshold: int, by_step: bool) 
     return [replace(finding, label=describe(finding.sql)) for finding in findings]
 
 
-def detect_calls(records: Iterable[EventRecord]) -> list[Finding]:
+def detect_calls(records: Iterable[CallRecord]) -> list[Finding]:
     """One finding per host and place in the code that calls it."""
     return _by_place(CALL_IN_TRANSACTION, records)
 
 
-def detect_cartesian(records: Iterable[EventRecord]) -> list[Finding]:
+def detect_cartesian(records: Iterable[CartesianRecord]) -> list[Finding]:
     """One finding per set of collections and place in the code that loads them."""
     return _by_place(CARTESIAN_LOAD, records)
 
 
-def _by_place(kind: str, records: Iterable[EventRecord]) -> list[Finding]:
+def detect_events(records: Iterable[EventRecord]) -> list[Finding]:
+    """One finding per kind, label and place in the code."""
+    kinds: dict[str, list[EventRecord]] = defaultdict(list)
+    for record in records:
+        kinds[record.kind].append(record)
+    return [finding for kind in KINDS for finding in _by_place(kind, kinds[kind])]
+
+
+def _by_place(kind: str, records: Iterable[Placed]) -> list[Finding]:
     """Findings of a kind that is a problem the first time it happens."""
-    grouped: dict[tuple[str, str | None, str | None], list[EventRecord]] = defaultdict(list)
+    grouped: dict[tuple[str, str | None, str | None], list[Placed]] = defaultdict(list)
     for record in records:
         frame = record.frame
         file, function = (None, None) if frame is None else (frame.filename, frame.function)
