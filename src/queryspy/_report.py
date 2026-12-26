@@ -30,6 +30,7 @@ _HEADLINES = {
     "cartesian_load": "cartesian load: {label} joined side by side in one query ({count}x)",
     "blocking_query": "blocking query: async def {label}() holds up the event loop ({count}x)",
     "missing_index": "missing index: no index starts with {label} ({count}x)",
+    "unused_eager_load": "unused eager load: nothing read {label} ({count}x)",
     "call_in_transaction": "outside call in an open transaction: {label} ({count}x)",
 }
 

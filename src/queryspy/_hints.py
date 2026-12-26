@@ -85,6 +85,13 @@ def _index_hint(finding: Finding) -> str:
     return f"Index({quoted}), and a migration that creates it"
 
 
+def _unused_hint(finding: Finding) -> str:
+    return (
+        f"drop the option that loads {finding.label} from this query, or pass it only "
+        f"where the rows are read"
+    )
+
+
 _HINTS = {
     "lazy_load": _relationship_hint,
     "column_load": _column_hint,
@@ -93,6 +100,7 @@ _HINTS = {
     "cartesian_load": _cartesian_hint,
     "blocking_query": _blocking_hint,
     "missing_index": _index_hint,
+    "unused_eager_load": _unused_hint,
     "call_in_transaction": _call_hint,
 }
 

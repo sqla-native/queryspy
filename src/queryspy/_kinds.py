@@ -11,6 +11,7 @@ __all__ = [
     "KINDS",
     "MISSING_INDEX",
     "N_PLUS_ONE_KINDS",
+    "UNUSED_EAGER_LOAD",
     "WRITE_LOOP",
     "parse_kinds",
     "requested_kinds",
@@ -23,6 +24,7 @@ WRITE_LOOP = "write_loop"
 CARTESIAN_LOAD = "cartesian_load"
 BLOCKING_QUERY = "blocking_query"
 MISSING_INDEX = "missing_index"
+UNUSED_EAGER_LOAD = "unused_eager_load"
 CALL_IN_TRANSACTION = "call_in_transaction"
 
 KINDS = (
@@ -31,6 +33,7 @@ KINDS = (
     CARTESIAN_LOAD,
     BLOCKING_QUERY,
     MISSING_INDEX,
+    UNUSED_EAGER_LOAD,
     CALL_IN_TRANSACTION,
 )
 """Every finding kind."""

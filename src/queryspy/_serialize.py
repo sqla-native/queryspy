@@ -53,6 +53,11 @@ _RULES: dict[str, tuple[str, str]] = {
         "No index starts with a column this query filters on, so the database reads the "
         "whole table. That is invisible on test data and slow on a real table.",
     ),
+    "unused_eager_load": (
+        "Relationship loaded and never read",
+        "The query asks for a relationship that nothing reads afterwards. Drop the loader "
+        "option, or pass it only where the related rows are used.",
+    ),
     "call_in_transaction": (
         "Outside call in an open transaction",
         "An HTTP request was sent between a query and its commit, so the transaction "

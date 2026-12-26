@@ -17,6 +17,7 @@ from ._kinds import (
     CARTESIAN_LOAD,
     MISSING_INDEX,
     N_PLUS_ONE_KINDS,
+    UNUSED_EAGER_LOAD,
     WRITE_LOOP,
     requested_kinds,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "NPlusOneError",
     "QueryCountError",
     "QuerySpyError",
+    "UnusedEagerLoadError",
     "assert_max_queries",
     "assert_num_queries",
     "ignore",
@@ -72,10 +74,15 @@ class MissingIndexError(QuerySpyError):
     """A query looked rows up by columns that have no index."""
 
 
+class UnusedEagerLoadError(QuerySpyError):
+    """A query loaded a relationship that nothing read."""
+
+
 _ERRORS = {
     CARTESIAN_LOAD: CartesianLoadError,
     BLOCKING_QUERY: BlockingQueryError,
     MISSING_INDEX: MissingIndexError,
+    UNUSED_EAGER_LOAD: UnusedEagerLoadError,
     CALL_IN_TRANSACTION: CallInTransactionError,
 }
 
@@ -114,9 +121,11 @@ def record(
 
     ``kinds`` names what to report besides an N+1, with the names that
     ``queryspy_fail_on`` takes: ``write_loop``, ``cartesian_load``,
-    ``blocking_query``, ``missing_index`` and ``call_in_transaction``. The last one wraps the HTTP
-    clients the application has imported, for the length of the block; the others
-    need a window that is not narrowed to a session. ``external_calls=True``,
+    ``blocking_query``, ``missing_index``, ``unused_eager_load`` and
+    ``call_in_transaction``. The last two replace parts of other libraries for the
+    length of the block: how SQLAlchemy reads a relationship, and how the HTTP
+    clients send a request. The others need a window that is not narrowed to a
+    session. ``external_calls=True``,
     ``write_loops=True`` and ``cartesian_loads=True`` are the older way to ask for
     three of them.
     """

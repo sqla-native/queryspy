@@ -24,8 +24,9 @@ query that joins two collections side by side.
 
 The others are different problems, and one of each is enough to report:
 ``call_in_transaction``, a call to the outside world made while a transaction was
-open, and ``blocking_query``, a query that stops the event loop. They are
-recorded only on request, and ``n_plus_one`` never means them.
+open, ``blocking_query``, a query that stops the event loop, ``missing_index``, a
+lookup that reads a whole table, and ``unused_eager_load``. They are recorded only
+on request, and ``n_plus_one`` never means them.
 """
 
 from __future__ import annotations
@@ -37,7 +38,9 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from ._batches import is_batched
-from ._kinds import CALL_IN_TRANSACTION, CARTESIAN_LOAD, KINDS, WRITE_LOOP
+from ._eager import EagerLoad, EagerUse, uses
+from ._kinds import CALL_IN_TRANSACTION, CARTESIAN_LOAD, KINDS, UNUSED_EAGER_LOAD, WRITE_LOOP
+from ._sql import render
 from ._writes import describe, writes_on_purpose
 
 if TYPE_CHECKING:
@@ -54,9 +57,11 @@ __all__ = [
     "detect_calls",
     "detect_cartesian",
     "detect_events",
+    "detect_unused",
     "detect_writes",
     "is_probe",
     "normalize_literals",
+    "unused",
 ]
 
 DEFAULT_THRESHOLD = 2
@@ -266,6 +271,23 @@ def detect_events(records: Iterable[EventRecord]) -> list[Finding]:
     for record in records:
         kinds[record.kind].append(record)
     return [finding for kind in KINDS for finding in _by_place(kind, kinds[kind])]
+
+
+def detect_unused(loads: Iterable[EagerLoad]) -> list[Finding]:
+    """One finding per relationship and place that loaded it for nothing."""
+    return [unused(use) for use in uses(loads) if not use.used]
+
+
+def unused(use: EagerUse) -> Finding:
+    """What to report about ``use``. The statement is only written out where
+    there is something to report."""
+    return Finding(
+        kind=UNUSED_EAGER_LOAD,
+        label=use.label,
+        count=use.count,
+        sql="" if use.used else render(use.statement),
+        frame=use.frame,
+    )
 
 
 def _by_place(kind: str, records: Iterable[Placed]) -> list[Finding]:
