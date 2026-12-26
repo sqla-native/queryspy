@@ -32,6 +32,7 @@ import asyncio
 import sys
 import threading
 from collections.abc import Iterator
+from itertools import chain
 from types import CodeType, FrameType
 from typing import Any
 
@@ -103,7 +104,7 @@ class TestSteps:
         # and would keep the test's variables alive until the next collection.
         here = threading.get_ident() == self._thread
         owner = sys._getframe(1) if here else sys._current_frames().get(self._thread)
-        for stack in (owner, *_greenlet_frames()):
+        for stack in chain((owner,), _greenlet_frames()):
             found = _frame_running(self._code, stack)
             if found is not None:
                 return found

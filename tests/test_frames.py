@@ -127,13 +127,21 @@ def test_real_paths_outside_the_roots_are_app_code() -> None:
 
 
 def test_greenlet_frames_is_empty_on_the_main_greenlet() -> None:
-    assert _greenlet_frames() == []
+    assert list(_greenlet_frames()) == []
 
 
 def test_greenlet_frames_without_greenlet_installed(monkeypatch: pytest.MonkeyPatch) -> None:
     """A sync-only install has no greenlet; the fallback must degrade quietly."""
     monkeypatch.setitem(sys.modules, "greenlet", None)
-    assert _greenlet_frames() == []
+    assert list(_greenlet_frames()) == []
+
+
+def test_a_search_for_greenlets_never_imports_the_library(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Python looks a missing module up on disk every time it is imported, which
+    would happen for every statement of a sync-only install."""
+    monkeypatch.delitem(sys.modules, "greenlet", raising=False)
+    assert list(_greenlet_frames()) == []
+    assert "greenlet" not in sys.modules
 
 
 @pytest.mark.asyncio

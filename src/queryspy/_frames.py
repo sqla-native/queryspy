@@ -17,7 +17,9 @@ from __future__ import annotations
 import os
 import sys
 import sysconfig
+from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import chain
 from types import CodeType, FrameType
 
 __all__ = ["AppFrame", "call_path", "calling_frame", "capture_app_frame", "direct_caller"]
@@ -136,25 +138,23 @@ def _walk(frame: FrameType | None) -> AppFrame | None:
     return None
 
 
-def _greenlet_frames() -> list[FrameType | None]:
+def _greenlet_frames() -> Iterator[FrameType | None]:
     """Frames of the greenlets that spawned this one, nearest first.
 
-    ``greenlet`` is imported lazily and optionally: it is not a dependency of
-    this package, it ships with ``sqlalchemy[asyncio]``, and it is only ever
-    present in exactly the situation this fallback exists for. Parent chains are
-    acyclic and rooted at the main greenlet, so the walk always terminates.
+    ``greenlet`` is not a dependency of this package: it ships with
+    ``sqlalchemy[asyncio]``, and is only ever present in exactly the situation
+    this fallback exists for. It is looked up, never imported: code that runs in
+    a greenlet has imported it, and a failed import would search the disk again
+    for every statement. Parent chains are acyclic and rooted at the main
+    greenlet, so the walk always terminates.
     """
-    try:
-        import greenlet
-    except ImportError:
-        return []
-
-    frames: list[FrameType | None] = []
+    greenlet = sys.modules.get("greenlet")
+    if greenlet is None:
+        return
     current = getattr(greenlet.getcurrent(), "parent", None)
     while current is not None:
-        frames.append(getattr(current, "gr_frame", None))
+        yield getattr(current, "gr_frame", None)
         current = getattr(current, "parent", None)
-    return frames
 
 
 def capture_app_frame() -> AppFrame | None:
@@ -164,7 +164,7 @@ def capture_app_frame() -> AppFrame | None:
     Returns ``None`` when no such frame exists anywhere - for example when a
     query is issued directly from library code.
     """
-    for frame in (sys._getframe(1), *_greenlet_frames()):
+    for frame in chain((sys._getframe(1),), _greenlet_frames()):
         found = _walk(frame)
         if found is not None:
             return found
@@ -181,7 +181,7 @@ def call_path(until: CodeType) -> tuple[tuple[CodeType, int], ...]:
     however deep a recursion goes, it is the same work at every level.
     """
     path: dict[tuple[CodeType, int], None] = {}
-    for start in (sys._getframe(1), *_greenlet_frames()):
+    for start in chain((sys._getframe(1),), _greenlet_frames()):
         frame = start
         while frame is not None:
             code = frame.f_code

@@ -137,15 +137,26 @@ def _is_chunked(runs: list[_Values]) -> bool:
     return len(set().union(*chunks)) == sum(sizes)
 
 
+def _same_but_for_the_cursor(runs: Iterable[tuple[Any, Any]]) -> list[_Values]:
+    """The values of every run, or none at all when a plain one changes. A loop
+    over items is ruled out by its second run, without reading the others."""
+    known: list[_Values] = []
+    for statement, parameters in runs:
+        values = _read(statement, parameters)
+        if values is None:
+            return []
+        known.append(values)
+        if values.plain != known[0].plain:
+            return []
+    return known
+
+
 def is_batched(runs: Iterable[tuple[Any, Any]]) -> bool:
     """Whether these runs of one statement, each given as the statement and the
     parameters it was executed with, page through a result or split one list."""
-    values = [_read(statement, parameters) for statement, parameters in runs]
-    known = [value for value in values if value is not None]
-    if len(known) != len(values):
-        return False
     try:
-        return _all_equal(run.plain for run in known) and (_is_walk(known) or _is_chunked(known))
+        known = _same_but_for_the_cursor(runs)
+        return bool(known) and (_is_walk(known) or _is_chunked(known))
     except Exception:
         # The values are of the application's own types, and comparing them can
         # raise anything: two arrays have no truth value, a date and a number no

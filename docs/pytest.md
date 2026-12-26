@@ -105,14 +105,15 @@ quietly turn the gate off.
     The wrapper stays inert unless a policy asks for something, so a suite using
     neither the marker nor the flag pays nothing.
 
-    When it is active, recording adds roughly 40% to query time — measured by
-    `scripts/benchmark.py`, which is committed so the number stays checkable.
-    About a quarter of that is stack capture; `queryspy_capture_stacks = false`
-    keeps the counts and drops the source lines.
+    When it is active, recording adds about 20 microseconds to a query, whatever
+    the database takes to answer it. A suite of 300 short tests on SQLite, where
+    queries are almost free, took 7 to 10% longer. `scripts/benchmark.py` measures
+    the cost per query and is committed, so the number stays checkable.
+    About an eighth of it is stack capture; `queryspy_capture_stacks = false` keeps
+    the counts and drops the source lines.
 
-    Rendering a statement to SQL is deliberately deferred until a record is
-    actually reported. Doing it eagerly, as queryspy did before 0.3, was roughly
-    half of all recording overhead on its own.
+    Rendering a statement to SQL costs more than all of that, so it happens once
+    per shape of statement and only when the records are read.
 
 ## Budget failures
 

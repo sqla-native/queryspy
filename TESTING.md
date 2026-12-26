@@ -218,6 +218,24 @@ not change: `_library_roots`, `_walk` and `_greenlet_frames` (the same
 cache-mapping effect, through `_roots`), help strings in `pytest_addoption`, and
 `_report` formatting.
 
+### The 2026-12-26 audit (0.11 changes)
+
+Scoped to `_batches`, `_writes`, `_cartesian` and the functions that changed in
+`_detect`, `_recorder`, `_hints` and `pytest_plugin`: 1107 killed, 32 survived.
+
+The real gaps, now pinned:
+
+| Mutation | What it proved was unchecked |
+| --- | --- |
+| step → `None` in `_on_write` and `detect_writes` | Writes were never required to repeat from one place, only reads were. |
+| statement → `None` in the flush lookup | A flush that writes two tables was only tested with one. |
+| `watched \|=` → `watched =` | A kind the session names has to be recorded in a test whose marker names another, or the report misses it. |
+| default budget → `None` | A marker without `max_queries` keeps the budget of the session. |
+
+One mutant showed that a conversion in `_writes` did nothing, and it was removed.
+The survivors left are equivalent: `strict=` on sequences of one length, and the
+default of an attribute every statement has.
+
 ## Benchmarks
 
 ```bash

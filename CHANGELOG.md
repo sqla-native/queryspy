@@ -27,8 +27,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   call in the test.** Two queries on two lines of a function the test calls once are no
   longer a loop. A window you open yourself with `record()` or `no_n_plus_one()` still
   counts over the whole block.
-- **Recording costs less.** Each shape of statement is rendered once instead of once per
-  record.
+- **A suite run under queryspy is faster.** Each shape of statement is rendered once
+  instead of once per record, and `greenlet` is no longer searched for on disk for every
+  query where it is not installed. A suite of 300 short tests on SQLite took 30% longer
+  under 0.10, or 45% without `greenlet`, and takes 7 to 10% longer now.
 
 ### Fixed
 
@@ -41,6 +43,11 @@ These were reported and are correct code:
   which was called a lazy load
 - `refresh()` of an object right after the flush that wrote it
 - the `SELECT` the ORM runs by itself before a bulk `update()` or `delete()`
+
+### Upgrading
+
+A baseline written by an earlier version still works: entries that no longer match are
+listed as stale, so record it again to drop them.
 
 ## [0.10.0] - 2026-12-25
 
