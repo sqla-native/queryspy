@@ -6,6 +6,44 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`blocking_query`: a synchronous query inside an `async def`**, which stops every
+  other request of the process until the database answers. Work in a thread, async
+  drivers and `create_all()` are not reported.
+- **`missing_index`: a lookup by columns that no index starts with.** The filters of a
+  query are compared with the indexes of the mapping and then of the database. No query
+  plan is involved, because a plan for ten test rows says nothing about production.
+- **`unused_eager_load`: a relationship that a query loads and no test reads.** One test
+  cannot tell, so the verdict is given at the end of a run of the whole suite, also under
+  pytest-xdist and with a baseline.
+
+  SQLAlchemy has no event for reading an attribute, so this check replaces two parts of
+  it while it is on and puts them back afterwards. No other check does, and nothing is
+  replaced unless you name this one. The design notes say what exactly.
+
+  All three are off until you name them.
+- `record()` and both middlewares take `kinds=`, with the same names as
+  `queryspy_fail_on`.
+- `BlockingQueryError`, `MissingIndexError` and `UnusedEagerLoadError`.
+
+### Changed
+
+- **A repeat whose loop is in a test is no longer reported.** A test that sends one
+  request per case repeats the queries of the endpoint, and nothing in the application
+  is wrong. A loop in a helper in `conftest.py` or below a `tests` directory counts as
+  the test's too. `queryspy_test_loops = true` brings the old behaviour back.
+
+### Fixed
+
+- On older SQLAlchemy 2.0 versions, the columns a subclass keeps in a table of its own
+  were not reported when they were loaded one row at a time.
+
+### Upgrading
+
+A baseline may list loops that were in tests. They are reported as stale: prune them with
+`--queryspy-baseline-prune`.
+
 ## [0.11.0] - 2026-12-26
 
 ### Added

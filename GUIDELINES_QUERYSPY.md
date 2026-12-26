@@ -16,21 +16,36 @@ why it rotted, and it is the first rule below.
 
 ### 1. Architecture assumptions (never break these)
 
-- **Public SQLAlchemy event API only. Never monkeypatch ORM internals.** This is
-  the single rule that separates this library from the corpse of its
-  predecessor. Detection is built on `do_orm_execute` /
-  `before_cursor_execute`, both documented, both stable. If a feature seems to
-  need reaching into `sqlalchemy.orm.*` privates, the feature is wrong, not the
-  rule.
+- **Public SQLAlchemy event API first. SQLAlchemy is patched in one module, for
+  one kind of finding, while it is asked for.** Detection is built on
+  `do_orm_execute` / `before_cursor_execute`, both documented, both stable. The
+  predecessor patched the ORM for everything, and stopped working with the next
+  version of it. If a feature seems to need a patch, look for the event first.
+
+  **`unused_eager_load` is the exception** (`_eager.py`). No event says that an
+  attribute was read, which was measured (section 3). A patch there is held to
+  these terms, and a second one needs an amendment here with a measurement of
+  its own:
+
+  - nothing is patched unless a window names the kind, and no other kind may
+    depend on it
+  - only what a query eager-loaded is touched: the class of that relationship's
+    descriptor is switched to a subclass, and `InstanceState.attrs` is wrapped
+  - the last window to close puts everything back, after an error too, and
+    `listeners_installed()` covers it
+  - anything not recognised counts as read, so a change in SQLAlchemy makes the
+    check say less and never more
+  - SQL and cache keys stay identical, on the oldest and the newest SQLAlchemy
 
   **Reading an attribute is allowed where its absence only makes queryspy say less
-  or cost more**; patching never is. Five places read an attribute
+  or cost more.** Six places read an attribute
   SQLAlchemy does not document: a statement's cache key (`_sql.py`), its limit and
   offset (`_batches.py`), the rows of a multi-row `VALUES` (`_writes.py`), the
-  object being refreshed (`_recorder.py`) and the relationships a compiled query
-  joined (`_cartesian.py`). Each must work on the oldest and the newest supported
+  object being refreshed (`_recorder.py`), the relationships a compiled query
+  joined (`_cartesian.py`) and the loader options and the path of a query that is
+  being fetched (`_eager.py`). Each must work on the oldest and the newest supported
   SQLAlchemy, and must fall back to the behaviour without it when the attribute is
-  missing. A sixth needs a line here.
+  missing. A seventh needs a line here.
 
 - **HTTP clients are the one thing queryspy wraps** (`_clients.py`), only for
   `call_in_transaction`, only while a window asks for it, and one documented
@@ -40,7 +55,7 @@ why it rotted, and it is the first rule below.
   sent over an open connection; the time a transaction sits idle means nothing
   in a test, where a mock answers at once. The original goes back when the last
   window closes, someone else's patch is never undone, and an error in the hook
-  never reaches the call. This is not a precedent for wrapping SQLAlchemy.
+  never reaches the call.
 
 - **An open transaction is the session's, not the connection's**
   (`_transactions.py`). Under a test's outer rollback transaction the connection
@@ -116,6 +131,14 @@ why it rotted, and it is the first rule below.
   lookup may keep a reference to its own frame: that cycle keeps the test's
   variables alive, and with them its sessions and connections.
 
+  A repeat whose only loop is in the suite is left out (`_loops.py`). Code of the
+  suite is a `conftest.py`, anything below a `test` or `tests` directory, and the
+  test function itself. A helper in any other file counts as the application's.
+
+- **An unused eager load is judged over the whole suite** (`_suite.py`), and only
+  when every test ran and passed. One test cannot tell. A place is the function
+  that sent the query, seen through a session the suite wrote.
+
 - Support line: **Python 3.11+, SQLAlchemy 2.0+**. `pytest` is an extra, never a
   dependency — `queryspy` must stay importable inside a production process.
   CI proves the 2.0 floor (2.0.13), the newest 2.0.x and the newest release
@@ -150,37 +173,47 @@ Every one of these must stay silent: a single query, `selectinload`,
 `lazy="selectin"` loaded over a batch of parents, bulk inserts, autoflush
 INSERTs preceding a SELECT, a repeated probe: a statement with no `FROM`
 and no bound parameter, such as `SELECT 1`, which cannot depend on an item, and
-the same call made twice in sequence, in a test or in the code it calls, pages of a
+the same call made twice in sequence, in a test or in the code it calls, a loop
+written in a test, pages of a
 result, chunks of one long list, a `refresh()` of what the last flush wrote, and the
 `SELECT` the ORM runs before a bulk write. For `write_loop`: one flush, many rows per
 statement, a savepoint per row, a purge repeated until nothing is left. For
 `cartesian_load`: a chain, a scalar next to a collection, `contains_eager()`. For
+`blocking_query`: a worker thread, an async driver, `create_all()`, a query of the
+test's own. For `missing_index`: any other filter with an index, an `OR`, a boolean or
+an enum, a `LIMIT` over an indexed order, a view. For `unused_eager_load`: a
+relationship of the mapping, `contains_eager()`, an empty collection, a read for one
+row, a run of part of the suite. For
 `call_in_transaction`: a call
 outside the transaction, a commit under a test's rollback transaction, a call
 after rows the test itself inserted, an in-process test client, this machine, and
 a driver that speaks HTTP.
+
+`tests/scenarios` is the same list as an application: a project with a mistake or a good
+habit in each function, run under the plugin with every kind turned on, and compared
+with what `catalogue.py` promises. A known gap is written there too, and closing one
+fails the suite until it is moved to the promises. A new kind adds its cases there.
 
 When in doubt, do not report. A missed N+1 costs the user some latency; a false
 alarm costs the library its credibility.
 
 ### 3. Declined by measurement, not by omission
 
-**Unused eager-load detection is a non-goal.** Detecting `selectinload` on a
-relationship that is never read would be genuinely useful, and it cannot be done
-through public API. Measured on SQLAlchemy 2.0.51:
+**There is no event for reading an attribute.** Measured on SQLAlchemy 2.0.51, and the
+reason section 1 has an exception:
 
 - `AttributeEvents` exposes only mutation hooks — `append`, `remove`, `set`,
   `bulk_replace`, `init_collection` — and **no** read, get or access event
 - `InstanceState.unloaded` is empty after an eager load, by definition
 - reading an attribute does not alter `state.dict`
 
-The only remaining routes are patching `InstrumentedAttribute.__get__`, which is
-exactly what killed the predecessor, or taking over the user's entire model
-instrumentation through `sqlalchemy.ext.instrumentation` — more invasive than
-the patch it would replace, and it changes the semantics of the user's own
-application. Declined rather than smuggled in. If SQLAlchemy ever grows a read
-event, this becomes a small feature; re-run the measurement before assuming it
-has not.
+Unused eager loads were declined for that until 0.12. The other way to see a read,
+taking over the user's model instrumentation through `sqlalchemy.ext.instrumentation`,
+stays declined: it changes the user's own application. If SQLAlchemy ever grows a read
+event, `_eager.py` moves to it and the patch goes.
+
+**Query plans are not asked for.** On the few rows of a test every database reads the whole
+table, with or without an index, so `EXPLAIN` in a test says nothing about production.
 
 **Django ORM support is a non-goal.** This org is `sqla-native`, and Django is
 the one ecosystem that already has working tools.
@@ -193,14 +226,15 @@ the one ecosystem that already has working tools.
   `assertNumQueries` counts.
 - `no_n_plus_one()` — fails on any N+1.
 - `no_calls_in_transaction()` — fails on an HTTP request sent while a transaction
-  is open. `write_loop`, `cartesian_load` and `call_in_transaction` are never part
-  of `n_plus_one` or `--queryspy-strict`: a suite turns them on by name, and they are
-  recorded only then.
+  is open. The six kinds that are not an N+1 are never part of `n_plus_one` or
+  `--queryspy-strict`: a suite turns them on by name, and they are recorded only
+  then. The names are the same in `queryspy_fail_on`, the marker's `fail_on=`,
+  `record(kinds=...)` and the middlewares (`_kinds.py`).
 - `Recorder.findings(threshold=...)` / `Recorder.query_count`.
 - pytest: the `queryspy` fixture, `@pytest.mark.queryspy(...)`,
   `--queryspy-strict`, the `--queryspy-baseline` options (`-update` may add
   entries, `-prune` may only remove them), and the `queryspy_budget` / `queryspy_fail_on` /
-  `queryspy_capture_stacks` / `queryspy_orm_only` ini options.
+  `queryspy_capture_stacks` / `queryspy_orm_only` / `queryspy_test_loops` ini options.
   `queryspy_fail_on` (and the marker's `fail_on=`) takes `none`, `n_plus_one`,
   or a list of finding kinds; an unknown name must fail loudly rather than gate
   nothing.

@@ -17,10 +17,10 @@ from queryspy import (
 Each accepts an optional `session=` to narrow ORM-level records to one session.
 `record()` also accepts `capture_stacks=False`, `keep_statements=True` and
 `orm_only=True`, which records only what the ORM runs as a `SELECT`, as before
-0.7, and `external_calls=True`, which also records HTTP requests sent while a
-[transaction is open](detectors.md#call_in_transaction). `write_loops=True` and
-`cartesian_loads=True` turn on [`write_loop`](detectors.md#write_loop) and
-[`cartesian_load`](detectors.md#cartesian_load). `no_n_plus_one()` accepts `threshold=`.
+0.7. `kinds=` names what to record besides an N+1, as a string or a list of the names in
+[Finding](#finding). `external_calls=True`, `write_loops=True` and `cartesian_loads=True`
+are the older way to name `call_in_transaction`, `write_loop` and `cartesian_load`.
+`no_n_plus_one()` accepts `threshold=`.
 
 ## Recorder
 
@@ -35,13 +35,14 @@ Returned by every context manager.
 | `call_records` | `list[CallRecord]` | HTTP requests sent while a transaction was open: `label`, `sql`, `frame` |
 | `write_records` | `list[QueryRecord]` | Single-row writes, with `write_loops=True` |
 | `cartesian_records` | `list[CartesianRecord]` | Queries that joined two collections: `label`, `sql`, `frame` |
+| `event_records` | `list[EventRecord]` | Blocking queries and missing indexes: `kind`, `label`, `sql`, `frame` |
 | `findings(threshold=2)` | `list[Finding]` | Problems, worst first |
 
 ## Finding
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `kind` | `str` | `lazy_load`, `column_load`, `repeated_statement`, `write_loop`, `cartesian_load` or `call_in_transaction` |
+| `kind` | `str` | `lazy_load`, `column_load`, `repeated_statement`, `write_loop`, `cartesian_load`, `blocking_query`, `missing_index`, `unused_eager_load` or `call_in_transaction` |
 | `label` | `str` | `User.addresses`, an entity name, the SQL, `UPDATE orders`, `Author.articles + Author.links` or `POST api.example.com` |
 | `count` | `int` | Round trips, or calls, this finding aggregates |
 | `sql` | `str` | The statement template; for a call, the last statement before it |
@@ -68,10 +69,13 @@ One ORM-level statement execution.
 ```
 AssertionError
 └── QuerySpyError
+    ├── BlockingQueryError
     ├── CallInTransactionError
     ├── CartesianLoadError
+    ├── MissingIndexError
+    ├── NPlusOneError
     ├── QueryCountError
-    └── NPlusOneError
+    └── UnusedEagerLoadError
 ```
 
 ## Rendering and serialisation

@@ -55,6 +55,20 @@ fit a change — restructure the code so the branch does not exist. There are tw
 examples of that in the codebase (`_library_roots` uses a set intersection;
 `capture_app_frame` uses one loop over two frame sources).
 
+### An application with promises
+
+`tests/scenarios` is a project of its own: a ticket office with a mistake or a good habit
+in each function. `tests/test_scenarios.py` runs it once, the way a user would, with every
+kind of finding turned on, and compares each function with what
+`tests/scenarios/festival/catalogue.py` promises:
+
+- `found`: reported as exactly these kinds, about exactly these labels
+- `silent`: not reported at all
+- `missed` and `mistaken`: known gaps. They are strict too, so closing one fails the
+  suite until the function is moved to the promises
+
+When a report from the real world turns out wrong, its shape is added there first.
+
 ## 4. Real databases
 
 ```bash
