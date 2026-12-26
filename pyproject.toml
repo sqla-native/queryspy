@@ -57,7 +57,7 @@ dev = [
     "pytest-asyncio>=0.23",
     "aiosqlite>=0.19",
     "greenlet>=3.0",
-    "coverage[toml]>=7.4",
+    "coverage[toml]>=7.10",
     "complexipy>=6.0",
     "mypy>=1.9",
     "ruff>=0.4",
@@ -96,6 +96,9 @@ filterwarnings = ["error"]
 [tool.coverage.run]
 branch = true
 source = ["queryspy"]
+# The suite runs in several processes, and starts some of its own.
+parallel = true
+patch = ["subprocess"]
 
 [tool.coverage.report]
 # Constitution rule 8: the 100% bar governs src/queryspy only.

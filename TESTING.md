@@ -41,7 +41,7 @@ Run `--all` before any PR touching `_recorder.py`, `_detect.py` or `_frames.py`.
 ## 1-3. The default run
 
 ```bash
-coverage run -m pytest && coverage report   # 100% branch, enforced
+coverage run -m pytest -n 4 --dist loadgroup && coverage combine && coverage report  # 100% branch, enforced
 ruff check . && ruff format --check .
 mypy
 complexipy src/queryspy --max-complexity-allowed 15

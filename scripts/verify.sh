@@ -35,7 +35,7 @@ step "format"          "$BIN/ruff" format --check .
 step "types"           "$BIN/mypy"
 step "complexity"      "$BIN/complexipy" src/queryspy --max-complexity-allowed 15
 
-step "tests + coverage" bash -c "'$PYTHON' -m coverage run -m pytest -q && '$PYTHON' -m coverage report"
+step "tests + coverage" bash -c "'$PYTHON' -m coverage run -m pytest -q -n 4 --dist loadgroup && '$PYTHON' -m coverage combine -q && '$PYTHON' -m coverage report"
 
 step "examples"        "$PYTHON" -m pytest examples -q -p no:cacheprovider
 
