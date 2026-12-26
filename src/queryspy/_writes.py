@@ -124,7 +124,11 @@ def _until_nothing_is_left(group: Sequence[QueryRecord]) -> bool:
     if describe(group[0].sql).startswith("INSERT"):
         return False
     first, *rest = map(_values, group)
-    return all(values == first for values in rest)
+    try:
+        return all(values == first for values in rest)
+    except Exception:
+        # As in ``is_batched``: comparing the application's own types can raise.
+        return False
 
 
 def writes_on_purpose(group: Sequence[QueryRecord]) -> bool:

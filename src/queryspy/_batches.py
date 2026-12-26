@@ -146,7 +146,8 @@ def is_batched(runs: Iterable[tuple[Any, Any]]) -> bool:
         return False
     try:
         return _all_equal(run.plain for run in known) and (_is_walk(known) or _is_chunked(known))
-    except (TypeError, ValueError):
-        # Values that do not compare or hash, or runs that differ in how many
-        # parameters they have. Nothing was recognised, so nothing is excused.
+    except Exception:
+        # The values are of the application's own types, and comparing them can
+        # raise anything: two arrays have no truth value, a date and a number no
+        # order. Nothing was recognised, so nothing is excused.
         return False
