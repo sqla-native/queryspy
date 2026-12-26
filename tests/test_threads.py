@@ -146,7 +146,8 @@ def names(bind):
         with Session(bind) as own:
             return own.scalar(select(User.name).where(User.id == number))
 
-    with ThreadPoolExecutor(2) as pool:
+    # One, because they share a connection, which takes no two at once.
+    with ThreadPoolExecutor(1) as pool:
         return list(pool.map(name, range(4)))
 
 
