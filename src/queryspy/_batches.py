@@ -200,6 +200,7 @@ def _is_split_by_key(runs: list[_Values]) -> bool:
     return (
         sizes[0] > 1
         and _all_equal(sizes[:-1])
+        and sizes[-1] <= sizes[0]
         and all(before.high == after.low for before, after in pairwise(ranges))
     )
 

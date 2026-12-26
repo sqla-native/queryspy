@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import inspect as inspect_module
 import pickle
 from collections.abc import Callable, Iterator
@@ -398,22 +399,34 @@ DICT_READERS = {
 }
 
 
-@pytest.mark.parametrize("how", DICT_READERS.values(), ids=DICT_READERS)
-def test_a_class_that_reads_its_dict_is_taken_as_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
-) -> None:
-    (tmp_path / "exporting.py").write_text(f"class Exported:\n    {how}\n")
-    monkeypatch.syspath_prepend(tmp_path)
-    exporting = __import__("exporting")
+def _thing(base: type) -> Any:
     columns = {"id": mapped_column(Integer, primary_key=True), "note": mapped_column(Text)}
 
     class Own(DeclarativeBase):
         pass
 
     names = {"__tablename__": "thing", "__module__": __name__, **columns}
-    mapper: Any = inspect(type("Thing", (exporting.Exported, Own), names))
-    assert _columns.large_columns(mapper) == ()
-    monkeypatch.delitem(__import__("sys").modules, "exporting")
+    return inspect(type("Thing", (base, Own), names))
+
+
+@pytest.mark.parametrize("how", DICT_READERS.values(), ids=DICT_READERS)
+def test_a_class_that_reads_its_dict_is_taken_as_read(how: str) -> None:
+    module: dict[str, Any] = {"__name__": "exporting"}
+    exec(f"class Exported:\n    {how}\n", module)
+    assert _columns.large_columns(_thing(module["Exported"])) == ()
+
+
+def test_a_class_whose_methods_do_not() -> None:
+    class Plain:
+        def export(self) -> str:
+            return "vars and __dict__"
+
+    assert _columns.large_columns(_thing(Plain)) == (("note", "Thing.note"),)
+
+
+def test_what_the_standard_library_does_with_a_dict_says_nothing() -> None:
+    """``Namespace`` compares itself by ``vars()``."""
+    assert _columns.large_columns(_thing(argparse.Namespace)) == (("note", "Thing.note"),)
 
 
 def test_a_query_sent_by_a_file_that_reads_a_dict(engine: Engine, tmp_path: Path) -> None:
