@@ -41,6 +41,7 @@ from ._report import render_findings, render_statements
 from ._serialize import to_json, to_sarif
 from ._steps import TestSteps
 from ._suite import Note, is_whole_suite, judge, notes_from
+from ._unittest import has_a_context_of_its_own, leave_out_the_set_up
 from ._windows import adopting_threads
 from .api import QueryCountError, error_for, record
 
@@ -324,6 +325,8 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
     if not policy.active:
         return (yield)
 
+    case = getattr(item, "instance", None)
+    leave_out_the_set_up(case)
     with (
         record(
             capture_stacks=policy.capture_stacks,
@@ -331,7 +334,7 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
             orm_only=policy.orm_only,
             kinds=policy.watched,
         ) as recorder,
-        adopting_threads(recorder),
+        adopting_threads(recorder, and_this_one=has_a_context_of_its_own(case)),
         _follow(recorder, item),
     ):
         result = yield

@@ -25,6 +25,9 @@ PROJECT = Path(__file__).parent / "scenarios"
 assert correct
 assert mistakes
 
+# One run of the project serves them all, also under ``-n --dist loadgroup``.
+pytestmark = pytest.mark.xdist_group("scenarios")
+
 BY_THE_TESTS = {
     "test_silent_loop_in_a_test": {},
     "test_silent_loop_in_a_helper_of_the_suite": {},

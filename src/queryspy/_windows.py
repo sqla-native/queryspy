@@ -42,8 +42,9 @@ __all__ = [
     "windows",
 ]
 
-_active: ContextVar[tuple[Recorder, ...]] = ContextVar("queryspy_active")
-"""Recorders collecting in the current context."""
+_active: ContextVar[tuple[Recorder, ...] | None] = ContextVar("queryspy_active", default=())
+"""Recorders collecting in the current context, or ``None`` where nothing is to be
+collected, not even for a window that adopts."""
 
 _ignore_depth: ContextVar[int] = ContextVar("queryspy_ignore_depth", default=0)
 """How many nested ``ignore()`` blocks are open in this context.
@@ -59,6 +60,7 @@ class _Adopter:
     window: tuple[Recorder, ...]
     ignoring: int = 0
     """The same depth, for the threads that cannot see the variable."""
+    paused: int = 0
     others: WeakSet[threading.Thread] = field(
         default_factory=lambda: WeakSet(threading.enumerate())
     )
@@ -70,26 +72,34 @@ _adopters: list[_Adopter] = []
 
 
 def _adopter() -> _Adopter | None:
-    """The window that this thread works for without knowing."""
-    if not _adopters or _active.get(None) is not None:
+    """The window that the code running here works for without knowing."""
+    if not _adopters or _active.get() != ():
         return None
     adopter = _adopters[-1]
-    return None if threading.current_thread() in adopter.others else adopter
+    if adopter.paused or threading.current_thread() in adopter.others:
+        return None
+    return adopter
 
 
 def windows() -> tuple[Recorder, ...]:
     """The recorders that a query sent right here belongs to."""
-    active = _active.get(None)
-    if active is not None:
+    active = _active.get()
+    if active:
         return active
     adopter = _adopter()
     return () if adopter is None else adopter.window
 
 
 @contextmanager
-def adopting_threads(recorder: Recorder) -> Iterator[None]:
-    """Let ``recorder`` have the queries of every thread that starts in here."""
+def adopting_threads(recorder: Recorder, *, and_this_one: bool = False) -> Iterator[None]:
+    """Let ``recorder`` have the queries of every thread that starts in here.
+
+    ``and_this_one`` is for a test that runs in a context older than the window.
+    Anything else of that kind, such as a task that polls for the whole session,
+    belongs to nobody."""
     adopter = _Adopter((recorder,))
+    if and_this_one:
+        adopter.others.discard(threading.current_thread())
     _adopters.append(adopter)
     try:
         yield
@@ -97,22 +107,40 @@ def adopting_threads(recorder: Recorder) -> Iterator[None]:
         _adopters.remove(adopter)
 
 
+def _own() -> tuple[Recorder, ...]:
+    return _active.get() or ()
+
+
 def open_window(recorder: Recorder) -> None:
-    _active.set((*_active.get(()), recorder))
+    _active.set((*_own(), recorder))
 
 
 def close_window(recorder: Recorder) -> None:
-    _active.set(tuple(other for other in _active.get(()) if other is not recorder))
+    _active.set(tuple(other for other in _own() if other is not recorder))
 
 
 @contextmanager
 def nobody() -> Iterator[None]:
     """For queries of queryspy's own."""
-    token = _active.set(())
+    token = _active.set(None)
     try:
         yield
     finally:
         _active.reset(token)
+
+
+@contextmanager
+def outside_the_test() -> Iterator[None]:
+    """For what runs while the window of a test is open and is not the test."""
+    adopters = _adopters[-1:]
+    for adopter in adopters:
+        adopter.paused += 1
+    try:
+        with nobody():
+            yield
+    finally:
+        for adopter in adopters:
+            adopter.paused -= 1
 
 
 def is_ignoring() -> bool:
@@ -122,7 +150,7 @@ def is_ignoring() -> bool:
 
 def _ignore_for_threads(step: int) -> None:
     for adopter in _adopters:
-        if adopter.window[0] in _active.get(()):
+        if adopter.window[0] in _own():
             adopter.ignoring += step
 
 

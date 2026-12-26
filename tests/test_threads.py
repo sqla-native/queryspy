@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -49,6 +50,17 @@ def test_a_thread_left_over_is_not_taken_in_by_the_next_window() -> None:
             assert pool.submit(windows).result() == (first,)
         with record() as second, adopting_threads(second):
             assert pool.submit(windows).result() == ()
+
+
+def test_a_context_that_is_older_than_the_window_is_nobody_s() -> None:
+    """Such as that of a task that polls for as long as the session lasts."""
+    older = contextvars.copy_context()
+    with record() as window:
+        with adopting_threads(window):
+            assert older.run(windows) == ()
+        with adopting_threads(window, and_this_one=True):
+            assert older.run(windows) == (window,)
+            assert windows() == (window,)
 
 
 def test_the_innermost_adopts() -> None:
