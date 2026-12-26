@@ -23,19 +23,21 @@ from collections.abc import Iterator
 
 import httpx
 import pytest
-from sqlalchemy import ForeignKey, String, create_engine, select, text
+from sqlalchemy import ForeignKey, String, create_engine, delete, select, text, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncAttrs, AsyncSession, create_async_engine
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
     Session,
+    joinedload,
     mapped_column,
     relationship,
     selectinload,
 )
 
-from queryspy import record
+from queryspy import Recorder, record
 
 
 class Base(AsyncAttrs, DeclarativeBase):
@@ -49,6 +51,7 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(50))
     bio: Mapped[str] = mapped_column(String(200), deferred=True)
     addresses: Mapped[list[Address]] = relationship()
+    notes: Mapped[list[Note]] = relationship()
 
 
 class Address(Base):
@@ -56,6 +59,13 @@ class Address(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     email: Mapped[str] = mapped_column(String(50))
+    user_id: Mapped[int] = mapped_column(ForeignKey("queryspy_user.id"))
+
+
+class Note(Base):
+    __tablename__ = "queryspy_note"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("queryspy_user.id"))
 
 
@@ -425,3 +435,87 @@ async def test_a_call_in_an_async_transaction(
             await client.get("https://api.example.com/")
     await async_engine.dispose()
     assert [(f.kind, f.count) for f in recorder.findings()] == [("call_in_transaction", 1)]
+
+
+# ------------------------------------------- pages, writes and joined collections
+
+
+def _found(recorder: Recorder) -> list[tuple[str, str, int]]:
+    return [(f.kind, f.label, f.count) for f in recorder.findings()]
+
+
+def test_pages_and_refreshes_stay_silent(session: Session) -> None:
+    session.add_all(User(name=f"p{n}", bio="") for n in range(40))
+    session.commit()
+    with record() as recorder:
+        last = 0
+        while page := session.scalars(
+            select(User).where(User.id > last).order_by(User.id).limit(10)
+        ).all():
+            last = page[-1].id
+        for offset in (0, 10, 20, 30):
+            session.scalars(select(User.id).order_by(User.id).limit(10).offset(offset)).all()
+        for name in ("a", "b", "c"):
+            user = User(name=name, bio="")
+            session.add(user)
+            session.flush()
+            session.refresh(user)
+        oldest = select(Address.id).order_by(Address.id).limit(1).subquery()
+        for _ in range(3):
+            session.execute(delete(Address).where(Address.id.in_(select(oldest.c.id))))
+    assert _found(recorder) == []
+
+
+def test_writes_one_row_at_a_time(session: Session) -> None:
+    owner = session.scalars(select(User.id)).first()
+    with record(write_loops=True) as recorder:
+        for _ in range(3):
+            session.add(Note(user_id=owner))
+            session.flush()
+    assert _found(recorder) == [("write_loop", "INSERT queryspy_note", 3)]
+
+    with record(write_loops=True) as recorder:
+        for user in session.scalars(select(User)).all():
+            session.connection().exec_driver_sql(
+                "UPDATE queryspy_user SET name = 'x' WHERE id = %s", (user.id,)
+            )
+        session.execute(update(User).values(name="y"))
+    assert _found(recorder) == [("write_loop", "UPDATE queryspy_user", 3)]
+
+
+def test_a_savepoint_per_row_stays_silent(session: Session) -> None:
+    taken = session.scalars(select(User.id)).first()
+    with record(write_loops=True) as recorder:
+        for user_id in (taken, 1001, 1002):
+            try:
+                with session.begin_nested():
+                    session.add(User(id=user_id, name="x", bio=""))
+            except IntegrityError:
+                continue
+    assert _found(recorder) == []
+
+
+def test_two_collections_in_one_query(session: Session) -> None:
+    both = joinedload(User.addresses), joinedload(User.notes)
+    with record(cartesian_loads=True) as recorder:
+        session.scalars(select(User).options(*both)).unique().all()
+        session.scalars(select(User).options(both[0], selectinload(User.notes))).unique().all()
+    assert _found(recorder) == [("cartesian_load", "User.addresses + User.notes", 1)]
+
+
+@pytest.mark.asyncio
+async def test_async_drivers_report_the_same(backend: tuple[str, str, str], engine: Engine) -> None:
+    async_engine = create_async_engine(_url(backend[2]))
+    both = joinedload(User.addresses), joinedload(User.notes)
+    async with AsyncSession(async_engine) as session:
+        with record(write_loops=True, cartesian_loads=True) as recorder:
+            (await session.scalars(select(User).options(*both))).unique().all()
+            for name in ("a", "b"):
+                session.add(User(name=name, bio=""))
+                await session.flush()
+            await session.rollback()
+    await async_engine.dispose()
+    assert _found(recorder) == [
+        ("write_loop", "INSERT queryspy_user", 2),
+        ("cartesian_load", "User.addresses + User.notes", 1),
+    ]
