@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-26
+
 ### Added
 
 - **`write_loop`: rows written one statement at a time.** An `INSERT`, `UPDATE` or
@@ -498,6 +500,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.11.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.0
 [0.10.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.10.0
 [0.9.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.9.0
 [0.8.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.8.1
