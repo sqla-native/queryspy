@@ -57,7 +57,7 @@ from ._transactions import OpenTransactions
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from ._steps import TestSteps
+    from ._steps import Step, TestSteps
 
 __all__ = [
     "CallRecord",
@@ -135,7 +135,7 @@ class QueryRecord:
 
     Still counted - a query that ran, ran - but excluded from detection."""
 
-    step: tuple[Any, ...] | None = None
+    step: Step | None = None
     """Where the test function, and every function it called on the way here, was
     when this ran, for a window that follows a test. Records of two different
     places are never repeats of each other."""
@@ -214,6 +214,8 @@ class Recorder:
     call_records: list[CallRecord] = field(default_factory=list)
     write_records: list[QueryRecord] = field(default_factory=list)
     cartesian_records: list[CartesianRecord] = field(default_factory=list)
+    test_loops: bool = False
+    """Also report a repeat whose loop is in the test. Needs ``steps``."""
     transactions: OpenTransactions = field(default_factory=OpenTransactions, repr=False)
     statements: list[ExecutedStatement] = field(default_factory=list)
     cursor_count: int = 0
@@ -232,12 +234,25 @@ class Recorder:
     def findings(self, *, threshold: int = DEFAULT_THRESHOLD) -> list[Finding]:
         """Every problem visible in what has been recorded so far, worst first."""
         by_step = self.steps is not None
+        reads = self._of_the_application([*self.orm_records, *self.core_records])
+        writes = self._of_the_application(self.write_records)
         return [
-            *detect([*self.orm_records, *self.core_records], threshold=threshold, by_step=by_step),
-            *detect_writes(self.write_records, threshold=threshold, by_step=by_step),
+            *detect(reads, threshold=threshold, by_step=by_step),
+            *detect_writes(writes, threshold=threshold, by_step=by_step),
             *detect_cartesian(self.cartesian_records),
             *detect_calls(self.call_records),
         ]
+
+    def _of_the_application(self, records: list[QueryRecord]) -> list[QueryRecord]:
+        """``records`` without the ones a loop of the test asked for."""
+        steps = self.steps
+        if steps is None or self.test_loops:
+            return records
+        asked_for: dict[Step | None, bool] = {}
+        for record in records:
+            if record.step not in asked_for:
+                asked_for[record.step] = steps.is_asked_for_in_a_loop(record.step)
+        return [record for record in records if not asked_for[record.step]]
 
     def _observe(self, statement: str, elapsed_ms: float) -> None:
         self.db_duration_ms += elapsed_ms
@@ -350,7 +365,7 @@ def _current_step(listeners: list[Recorder]) -> int | None:
     return next((rec.steps.current() for rec in listeners if rec.steps is not None), None)
 
 
-def _current_position(listeners: list[Recorder]) -> tuple[Any, ...] | None:
+def _current_position(listeners: list[Recorder]) -> Step | None:
     """The step for a record, and the calls that led from it to the statement."""
     return next((rec.steps.position() for rec in listeners if rec.steps is not None), None)
 
@@ -399,7 +414,7 @@ def _is_refreshing(state: ORMExecuteState) -> bool:
 
 
 def _plain_record(
-    statement: Any, frame: AppFrame | None, step: tuple[Any, ...] | None, parameters: Any = None
+    statement: Any, frame: AppFrame | None, step: Step | None, parameters: Any = None
 ) -> QueryRecord:
     """A record with nothing ORM-specific to say: Core, or ``text()``."""
     return QueryRecord(
@@ -417,7 +432,7 @@ def _plain_record(
 
 
 def _orm_record(
-    state: ORMExecuteState, frame: AppFrame | None, step: tuple[Any, ...] | None
+    state: ORMExecuteState, frame: AppFrame | None, step: Step | None
 ) -> QueryRecord | None:
     if not state.is_select:
         # ``text()`` run through a Session. Its load options do not exist, and

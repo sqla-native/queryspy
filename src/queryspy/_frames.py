@@ -171,9 +171,9 @@ def capture_app_frame() -> AppFrame | None:
     return None
 
 
-def call_path(until: CodeType) -> tuple[tuple[CodeType, int], ...]:
+def call_path(until: CodeType) -> tuple[tuple[tuple[CodeType, int], ...], FrameType | None]:
     """Where every function of the application on the stack is, innermost first,
-    up to and including the one running ``until``.
+    up to and including the one running ``until``, and the frame of that one.
 
     A loop comes back to one place, so its runs share a path. Two calls written
     one after the other do not. The place is the bytecode offset and not the
@@ -188,9 +188,9 @@ def call_path(until: CodeType) -> tuple[tuple[CodeType, int], ...]:
             if not _is_library_cached(code.co_filename):
                 path[code, frame.f_lasti] = None
             if code is until:
-                return tuple(path)
+                return tuple(path), frame
             frame = frame.f_back
-    return tuple(path)
+    return tuple(path), None
 
 
 def calling_frame() -> AppFrame | None:

@@ -17,7 +17,7 @@ from sqlalchemy import text
 
 from queryspy import AppFrame, QueryRecord, detect, record
 
-from .test_plugin import BOILERPLATE
+from .test_plugin import BOILERPLATE, make_shop
 
 HELPERS = """
 
@@ -95,7 +95,7 @@ def client(app):
 
 @pytest.fixture
 def project(pytester: pytest.Pytester) -> pytest.Pytester:
-    pytester.makeconftest(BOILERPLATE + HELPERS)
+    make_shop(pytester, BOILERPLATE + HELPERS)
     return pytester
 
 
@@ -130,7 +130,7 @@ def test_a_loop_inside_one_of_two_requests_is_still_reported(
 
 def test_two_calls_are_two_steps_even_on_one_line(project: pytest.Pytester) -> None:
     project.makepyfile("""
-        from conftest import find
+        from shop import find
 
         def test_it(session):
             assert find(session, "u0").id != find(session, "u1").id
@@ -147,19 +147,22 @@ def test_two_calls_are_two_steps_even_on_one_line(project: pytest.Pytester) -> N
         "tuple(find(session, name) for name in ('u0', 'u1'))",
     ],
 )
-def test_a_loop_in_the_test_is_one_step(project: pytest.Pytester, body: str) -> None:
+def test_a_loop_is_one_step(project: pytest.Pytester, body: str) -> None:
     project.makepyfile(f"""
-        from conftest import find
+        from shop import find
+
+        def both(session):
+            {body}
 
         def test_it(session):
-            {body}
+            both(session)
     """)
     assert outcomes(project) == {"failed": 1}
 
 
 ASYNC_CLIENT = """
 import pytest
-from conftest import InATask
+from shop import InATask
 from httpx2 import ASGITransport, AsyncClient
 
 
@@ -196,11 +199,11 @@ def test_async_calls_and_lazy_loads_follow_the_test_too(project: pytest.Pytester
     project.makepyfile("""
         import asyncio
         import pytest
-        from conftest import User
+        from shop import User
         from sqlalchemy import select
         from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
         from sqlalchemy.pool import StaticPool
-        from conftest import Base
+        from shop import Base
 
         async def find(session, name):
             return (await session.scalars(select(User).where(User.name == name))).first()
@@ -237,7 +240,7 @@ def test_async_calls_and_lazy_loads_follow_the_test_too(project: pytest.Pytester
 
 def test_every_kind_is_counted_per_step(project: pytest.Pytester) -> None:
     project.makepyfile("""
-        from conftest import User
+        from shop import User
         from sqlalchemy import select, text
 
         def test_lazy_loads(session):
@@ -264,19 +267,20 @@ def test_the_threshold_counts_within_a_step(project: pytest.Pytester) -> None:
     """Raising it no longer hides a loop by the steps around it."""
     project.makepyfile("""
         import pytest
-        from conftest import find
+        from shop import find
+
+        def look_up(session, *names):
+            for name in names:
+                find(session, name)
 
         @pytest.mark.queryspy(threshold=3)
         def test_under(session):
-            for name in ("u0", "u1"):
-                find(session, name)
-            for name in ("u0", "u1"):
-                find(session, name)
+            look_up(session, "u0", "u1")
+            look_up(session, "u0", "u1")
 
         @pytest.mark.queryspy(threshold=3)
         def test_at(session):
-            for name in ("u0", "u1", "u2"):
-                find(session, name)
+            look_up(session, "u0", "u1", "u2")
     """)
     assert outcomes(project) == {"passed": 1, "failed": 1}
 
@@ -285,8 +289,12 @@ def test_the_fixture_counts_per_step_and_an_explicit_window_does_not(
     project: pytest.Pytester,
 ) -> None:
     project.makepyfile("""
-        from conftest import find
+        from shop import find
         from queryspy import record
+
+        def look_up(session, *names):
+            for name in names:
+                find(session, name)
 
         def test_it(session, queryspy):
             with record() as window:
@@ -294,8 +302,7 @@ def test_the_fixture_counts_per_step_and_an_explicit_window_does_not(
                 find(session, "u1")
             assert len(window.findings()) == 1
             assert queryspy.findings() == []
-            for name in ("u0", "u1", "u2"):
-                find(session, name)
+            look_up(session, "u0", "u1", "u2")
             (finding,) = queryspy.findings()
             assert finding.count == 3
             assert finding.frame.function == "find"
@@ -307,7 +314,7 @@ def test_the_fixture_counts_per_step_and_an_explicit_window_does_not(
 def test_a_finding_names_the_step_that_repeats(project: pytest.Pytester) -> None:
     """Not whichever place ran the same statement first."""
     project.makepyfile("""
-        from conftest import User
+        from shop import User
         from sqlalchemy import select
 
         def innocent(session):
@@ -330,7 +337,7 @@ def test_classes_decorators_and_doctests(project: pytest.Pytester) -> None:
     project.makepyfile("""
         import functools
         import unittest
-        from conftest import Address, User, find, n_plus_one
+        from shop import Address, User, find, n_plus_one
 
         def decorated(function):
             @functools.wraps(function)
@@ -350,7 +357,7 @@ def test_classes_decorators_and_doctests(project: pytest.Pytester) -> None:
 
         def loop():
             '''
-            >>> from conftest import open_session, n_plus_one
+            >>> from shop import open_session, n_plus_one
             >>> for session in open_session(): n_plus_one(session)
             '''
     """)
@@ -378,7 +385,7 @@ def test_what_runs_outside_the_test_is_one_step(project: pytest.Pytester) -> Non
     is running then, so those statements are compared with each other."""
     project.makepyfile("""
         import pytest
-        from conftest import find
+        from shop import find
 
         @pytest.fixture
         def seeded(queryspy, session):
@@ -399,7 +406,7 @@ def test_asyncio_run_inside_a_plain_test(project: pytest.Pytester) -> None:
     """The test is then below the event loop, on the parent greenlet's stack."""
     project.makepyfile("""
         import asyncio
-        from conftest import Base, User
+        from shop import Base, User
         from sqlalchemy import select
         from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
@@ -449,7 +456,7 @@ def test_a_loop_run_in_two_steps_is_one_finding(project: pytest.Pytester) -> Non
     """The largest one describes it, and the other is not reported again as a
     repeated statement."""
     project.makepyfile("""
-        from conftest import User
+        from shop import User
         from sqlalchemy import select
 
         def read(session, limit):
@@ -470,7 +477,7 @@ def test_the_test_s_variables_are_released_when_it_ends(project: pytest.Pytester
     project.makepyfile("""
         import gc
         import weakref
-        from conftest import find
+        from shop import find
 
         class Marker:
             pass
@@ -539,7 +546,7 @@ async def names_async(session, wanted):
 def test_two_calls_inside_the_application_are_two_places(project: pytest.Pytester) -> None:
     """The test makes one call. What that call does one after the other is no more
     a loop than what the test does, for a query and for a lazy load."""
-    project.makepyfile(service="from conftest import *\nfrom sqlalchemy import text" + POSITIONS)
+    project.makepyfile(service="from shop import *\nfrom sqlalchemy import text" + POSITIONS)
     project.makepyfile("""
         import service
 
@@ -558,7 +565,7 @@ def test_two_calls_inside_the_application_are_two_places(project: pytest.Pyteste
 def test_writes_in_two_places_are_not_a_loop(project: pytest.Pytester) -> None:
     project.makeini("[pytest]\nqueryspy_fail_on = write_loop\n")
     project.makepyfile("""
-        from conftest import User
+        from shop import User
         from sqlalchemy import update
 
         def rename(session, name):
@@ -610,7 +617,7 @@ def test_the_place_that_repeats_most_is_the_one_reported() -> None:
 
 def test_a_loop_inside_the_application_is_one_place(project: pytest.Pytester) -> None:
     """A recursion too: each level is deeper on the stack, and does the same."""
-    project.makepyfile(service="from conftest import *\nfrom sqlalchemy import text" + POSITIONS)
+    project.makepyfile(service="from shop import *\nfrom sqlalchemy import text" + POSITIONS)
     project.makepyfile("""
         import service
 
@@ -626,11 +633,11 @@ def test_a_loop_inside_the_application_is_one_place(project: pytest.Pytester) ->
 def test_places_are_found_through_an_async_session(project: pytest.Pytester) -> None:
     project.makeini("[pytest]\nasyncio_mode = auto\n")
     project.makepyfile(
-        service="from conftest import *\nfrom sqlalchemy import text" + POSITIONS,
+        service="from shop import *\nfrom sqlalchemy import text" + POSITIONS,
         test_async="""
             import pytest_asyncio
             import service
-            from conftest import Address, Base, User
+            from shop import Address, Base, User
             from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
             from sqlalchemy.pool import StaticPool
 

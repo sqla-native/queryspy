@@ -33,14 +33,14 @@ from queryspy.pytest_plugin import (
     pytest_testnodedown,
 )
 
-from .test_plugin import BOILERPLATE
+from .test_plugin import make_shop
 
 pytest.importorskip("xdist")
 
 # Four tests with findings and four without, so that with two workers each
 # worker is all but certain to miss some of the findings.
 SUITE = """
-from conftest import eager, n_plus_one, one_by_one
+from shop import eager, n_plus_one, one_by_one
 
 def test_lazy(session):
     n_plus_one(session)
@@ -70,7 +70,7 @@ def test_clean_4(session):
 
 @pytest.fixture
 def project(pytester: pytest.Pytester) -> pytest.Pytester:
-    pytester.makeconftest(BOILERPLATE)
+    make_shop(pytester)
     pytester.makepyfile(test_suite=SUITE)
     return pytester
 
@@ -122,7 +122,7 @@ def test_report_holds_every_workers_findings(project: pytest.Pytester) -> None:
     key = lambda f: (f["origin"], f["kind"])  # noqa: E731
     assert sorted(parallel, key=key) == sorted(serial, key=key)
     # Workers send absolute paths; the controller writes them relative to its root.
-    assert {f["location"]["file"] for f in parallel} == {"conftest.py"}
+    assert {f["location"]["file"] for f in parallel} == {"shop.py"}
 
 
 def test_report_order_is_stable_across_workers(project: pytest.Pytester) -> None:

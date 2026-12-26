@@ -13,10 +13,11 @@ that uses neither pays nothing.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from pathlib import Path
+from functools import cache
+from pathlib import Path, PurePath
 from types import CodeType
 from typing import Any
 
@@ -63,6 +64,7 @@ _WORKER_OUTPUT_KEY = "queryspy_findings"
 """Where an xdist worker hands its findings to the controller, in
 ``config.workeroutput``; xdist ships that dict back when the worker finishes."""
 _N_PLUS_ONE = frozenset(N_PLUS_ONE_KINDS)
+_TEST_FOLDERS = frozenset({"test", "tests"})
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -92,6 +94,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help=(
             "Record only statements the ORM runs as SELECTs, as before 0.7: loops of "
             "Core statements and text() reads are not reported. Default false."
+        ),
+        default=False,
+    )
+    parser.addini(
+        "queryspy_test_loops",
+        type="bool",
+        help=(
+            "Also report a repeat whose loop is in the tests, such as a request per "
+            "case. Default false."
         ),
         default=False,
     )
@@ -300,6 +311,26 @@ def _enforce(
         raise _error_for({finding.kind for finding in findings})("\n\n" + render_findings(findings))
 
 
+def _test_files(config: pytest.Config) -> Callable[[str], bool]:
+    """Tells the files that only support the tests from the application's: a
+    ``conftest.py``, and anything below a ``tests`` directory.
+
+    A test module outside of such a directory is not one of them. In a project
+    of one file the application is written there too.
+    """
+    root = config.rootpath
+
+    @cache
+    def is_test_file(filename: str) -> bool:
+        path = PurePath(filename)
+        return path.name == "conftest.py" or (
+            path.is_relative_to(root)
+            and not _TEST_FOLDERS.isdisjoint(path.relative_to(root).parts[:-1])
+        )
+
+    return is_test_file
+
+
 @contextmanager
 def _follow(recorder: Recorder, item: pytest.Item) -> Iterator[None]:
     """Count repeats within each step of ``item``'s test function.
@@ -308,11 +339,15 @@ def _follow(recorder: Recorder, item: pytest.Item) -> Iterator[None]:
     as one window.
     """
     function: Any = getattr(item, "function", None)
+    # Hypothesis runs the test from a function of its own, which it does not
+    # mark as a wrapper.
+    function = getattr(getattr(function, "hypothesis", None), "inner_test", function)
     code = getattr(inspect.unwrap(function), "__code__", None)
     if not isinstance(code, CodeType):
         yield
         return
-    recorder.steps = TestSteps(code)
+    recorder.steps = TestSteps(code, _test_files(item.config))
+    recorder.test_loops = bool(item.config.getini("queryspy_test_loops"))
     try:
         yield
     finally:
