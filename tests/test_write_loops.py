@@ -1,0 +1,306 @@
+"""Rows written one statement at a time, and the loops that have a reason to."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import pytest
+from sqlalchemy import DDL, Engine, delete, insert, literal, select, text, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+
+from queryspy import Recorder, ignore, record
+
+from .conftest import Address, Member, Team, User
+
+Work = Callable[[Session], None]
+
+
+def _found(spy: Recorder) -> list[tuple[str, str, int]]:
+    return [(finding.kind, finding.label, finding.count) for finding in spy.findings()]
+
+
+def _run(session: Session, work: Work) -> list[tuple[str, str, int]]:
+    with record(write_loops=True) as spy:
+        work(session)
+    return _found(spy)
+
+
+def _update_each(session: Session) -> None:
+    for n in (1, 2, 3):
+        session.execute(update(User).where(User.id == n).values(name="x"))
+
+
+def _update_each_to_its_own_value(session: Session) -> None:
+    for n in (1, 2, 3):
+        session.execute(update(User).where(User.id == 1).values(name=f"x{n}"))
+
+
+def _delete_each(session: Session) -> None:
+    for n in (1, 2, 3):
+        session.execute(delete(Address).where(Address.id == n))
+
+
+def _flush_each(session: Session) -> None:
+    for n in range(3):
+        session.add(Team(name=f"new{n}"))
+        session.flush()
+
+
+def _commit_each(session: Session) -> None:
+    for user in session.scalars(select(User)).all():
+        user.name += "!"
+        session.commit()
+
+
+def _insert_the_same_row(session: Session) -> None:
+    for _ in range(3):
+        session.execute(insert(Team).values(name="same"))
+
+
+def _upsert_each(session: Session) -> None:
+    for n in (1, 2, 3):
+        statement = sqlite_insert(Team).values(id=n, name=f"t{n}")
+        session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[Team.id], set_={"name": statement.excluded.name}
+            )
+        )
+
+
+def _text_each(session: Session) -> None:
+    for n in (1, 2, 3):
+        session.execute(text("UPDATE user SET name = 'x' WHERE id = :id"), {"id": n})
+
+
+def _text_with_the_value_in_it(session: Session) -> None:
+    for n in (1, 2, 3):
+        session.execute(text(f"delete from address where id = {n}"))
+
+
+def _driver_sql_each(session: Session) -> None:
+    for n in (1, 2, 3):
+        session.connection().exec_driver_sql("REPLACE INTO team VALUES (?, 'x')", (n,))
+
+
+def _within_one_savepoint(session: Session) -> None:
+    with session.begin_nested():
+        _update_each(session)
+
+
+def _next_to_a_savepoint(session: Session) -> None:
+    for n in (1, 2):
+        with session.begin_nested():
+            session.execute(update(User).where(User.id == n).values(name="x"))
+    session.execute(update(User).where(User.id == 3).values(name="x"))
+
+
+LOOPS: dict[str, tuple[Work, str]] = {
+    "update": (_update_each, "UPDATE user"),
+    "update, another value each": (_update_each_to_its_own_value, "UPDATE user"),
+    "delete": (_delete_each, "DELETE address"),
+    "add and flush": (_flush_each, "INSERT team"),
+    "change and commit": (_commit_each, "UPDATE user"),
+    "insert, equal rows": (_insert_the_same_row, "INSERT team"),
+    "upsert": (_upsert_each, "INSERT team"),
+    "text": (_text_each, "UPDATE user"),
+    "text with the value in it": (_text_with_the_value_in_it, "DELETE address"),
+    "driver SQL": (_driver_sql_each, "REPLACE team"),
+    "one savepoint around the loop": (_within_one_savepoint, "UPDATE user"),
+    "one write outside the savepoints": (_next_to_a_savepoint, "UPDATE user"),
+}
+
+
+@pytest.mark.parametrize(("work", "label"), LOOPS.values(), ids=LOOPS.keys())
+def test_a_write_per_row_is_reported(session: Session, work: Work, label: str) -> None:
+    found = [finding for finding in _run(session, work) if finding[0] == "write_loop"]
+    assert found == [("write_loop", label, 3)]
+
+
+def _add_all(session: Session) -> None:
+    session.add_all(Team(name=f"new{n}") for n in range(20))
+    session.commit()
+
+
+def _one_flush_of_many_statements(session: Session) -> None:
+    """Rows with other columns set go out separately, in one flush."""
+    for n in range(6):
+        session.add(Team(id=100 + n, name="x") if n % 2 else Team(name=literal(f"n{n}")))
+    session.flush()
+
+
+def _executemany(session: Session) -> None:
+    for start in (100, 200, 300):
+        session.execute(insert(Team), [{"id": start + n, "name": "x"} for n in range(5)])
+
+
+def _many_rows_per_statement(session: Session) -> None:
+    for start in (100, 200, 300):
+        rows = [{"id": start + n, "name": "x"} for n in range(5)]
+        session.execute(insert(Team).values(rows))
+
+
+def _driver_executemany(session: Session) -> None:
+    for start in (100, 200):
+        rows = [(start + n, "x") for n in range(5)]
+        session.connection().exec_driver_sql("INSERT INTO team VALUES (?, ?)", rows)
+
+
+def _update_in_chunks(session: Session) -> None:
+    for start in (0, 50, 100):
+        ids = range(start, start + 50)
+        session.execute(update(User).where(User.id.in_(ids)).values(name="x"))
+
+
+def _purge(session: Session) -> None:
+    oldest = select(Address.id).order_by(Address.id).limit(2).scalar_subquery()
+    for _ in range(3):
+        session.execute(delete(Address).where(Address.id.in_(oldest)))
+
+
+def _purge_with_text(session: Session) -> None:
+    statement = text("DELETE FROM address WHERE id IN (SELECT id FROM address LIMIT :size)")
+    for _ in range(3):
+        session.execute(statement, {"size": 2})
+
+
+def _skip_the_bad_ones(session: Session) -> None:
+    for n in (1, 100, 101):
+        try:
+            with session.begin_nested():
+                session.add(Team(id=n, name="x"))
+        except IntegrityError:
+            continue
+
+
+def _schema_changes(session: Session) -> None:
+    for n in range(3):
+        session.execute(DDL(f"PRAGMA user_version = {n}"))
+
+
+def _writes_to_different_tables(session: Session) -> None:
+    session.execute(update(User).values(name="x"))
+    session.execute(update(Address).values(email="x"))
+
+
+def _ignored(session: Session) -> None:
+    with ignore():
+        _update_each(session)
+
+
+DELIBERATE = [
+    _add_all,
+    _one_flush_of_many_statements,
+    _executemany,
+    _many_rows_per_statement,
+    _driver_executemany,
+    _update_in_chunks,
+    _purge,
+    _purge_with_text,
+    _skip_the_bad_ones,
+    _schema_changes,
+    _writes_to_different_tables,
+    _ignored,
+]
+
+
+@pytest.mark.parametrize("work", DELIBERATE)
+def test_a_loop_with_a_reason_is_not(session: Session, work: Work) -> None:
+    assert _run(session, work) == []
+
+
+def test_a_flush_that_failed_does_not_hide_the_loop_after_it(session: Session) -> None:
+    def work(session: Session) -> None:
+        session.execute(delete(Address).where(Address.id == 1))
+        session.add_all([User(id=1, name="taken", bio="")])
+        with pytest.raises(IntegrityError):
+            session.flush()
+        session.rollback()
+        for n in range(3):
+            session.execute(insert(User).values(id=100 + n, name="x", bio=""))
+
+    found = _run(session, work)
+    assert ("write_loop", "INSERT user", 4) in found
+
+
+def test_a_flush_counts_once_for_every_statement_it_sends(session: Session) -> None:
+    def work(session: Session) -> None:
+        for n in range(3):
+            session.add(Team(name=f"new{n}", members=[Member(handle="m")]))
+            session.flush()
+
+    assert _run(session, work) == [
+        ("write_loop", "INSERT team", 3),
+        ("write_loop", "INSERT member", 3),
+    ]
+
+
+def test_writes_are_recorded_only_when_asked_for(session: Session) -> None:
+    with record() as spy:
+        _update_each(session)
+    assert spy.findings() == []
+    assert spy.write_records == []
+
+
+def test_a_window_narrowed_to_a_session_does_not_claim_writes(session: Session) -> None:
+    with record(session=session, write_loops=True) as spy:
+        _update_each(session)
+    assert spy.findings() == []
+
+
+def test_the_report_names_the_line_and_the_fix(session: Session) -> None:
+    with record(write_loops=True) as spy:
+        _update_each(session)
+        _delete_each(session)
+        _driver_sql_each(session)
+        _insert_the_same_row(session)
+    text = "\n".join(_render(spy))
+    assert "write loop: 3 single-row statements for UPDATE user" in text
+    assert "in _update_each()" in text
+    assert "update(...).where(...id.in_(ids))" in text
+    assert "delete(...).where(...id.in_(ids))" in text
+    assert "session.add_all(...)" in text
+    assert "write the rows together: session.execute(statement, rows)" in text
+
+
+def _render(spy: Recorder) -> list[str]:
+    from queryspy import render_finding
+
+    return [render_finding(finding) for finding in spy.findings()]
+
+
+def test_without_stacks_there_is_no_line(session: Session) -> None:
+    with record(write_loops=True, capture_stacks=False) as spy:
+        _update_each(session)
+    (finding,) = spy.findings()
+    assert finding.frame is None
+
+
+def test_a_write_that_starts_with_a_cte_has_a_plain_label(session: Session) -> None:
+    def work(session: Session) -> None:
+        for n in (1, 2):
+            wanted = select(User.id).where(User.id == n).cte("wanted")
+            session.execute(
+                delete(Address).where(Address.user_id.in_(select(wanted.c.id))).add_cte(wanted)
+            )
+
+    assert _run(session, work) == [("write_loop", "write", 2)]
+
+
+@pytest.mark.asyncio
+async def test_an_async_session_is_watched_too(async_session: AsyncSession) -> None:
+    with record(write_loops=True) as spy:
+        for n in range(3):
+            async_session.add(Team(name=f"new{n}"))
+            await async_session.flush()
+    assert _found(spy) == [("write_loop", "INSERT team", 3)]
+
+
+def test_a_write_without_an_application_frame_is_not_reported(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("queryspy._recorder.capture_app_frame", lambda: None)
+    with Session(engine) as session:
+        assert _run(session, _update_each) == []

@@ -6,6 +6,49 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`write_loop`: rows written one statement at a time.** An `INSERT`, `UPDATE` or
+  `DELETE` per item, or a `flush()` or `commit()` in a loop, through the ORM, Core,
+  `text()` or `exec_driver_sql()`. A savepoint per row, many rows per statement and a
+  purge repeated until nothing is left are not reported.
+- **`cartesian_load`: two collections joined into one query**, which returns a row for
+  every pair of their items. It reports what SQLAlchemy joined, so `lazy="joined"` on
+  the mapping counts too. On its own it raises the new `CartesianLoadError`.
+
+  Both are off until asked for: name them in `queryspy_fail_on` or the marker's
+  `fail_on=`, or pass `write_loops=True` and `cartesian_loads=True` to `record()` or
+  to either middleware.
+- A loop of `exec_driver_sql()` reads is a `repeated_statement`.
+
+### Changed
+
+- **Under pytest a repeat has to come from one place in your code, not only from one
+  call in the test.** Two queries on two lines of a function the test calls once are no
+  longer a loop. A window you open yourself with `record()` or `no_n_plus_one()` still
+  counts over the whole block.
+- **A suite run under queryspy is faster.** Each shape of statement is rendered once
+  instead of once per record, and `greenlet` is no longer searched for on disk for every
+  query where it is not installed. A suite of 300 short tests on SQLite took 30% longer
+  under 0.10, or 45% without `greenlet`, and takes 7 to 10% longer now.
+
+### Fixed
+
+These were reported and are correct code:
+
+- pages of a result, by `OFFSET` or by key, and a long list of ids split into chunks
+- the queries `selectinload()` and `subqueryload()` run, when there are enough parents
+  to split them or two relationships load the same table
+- a relationship mapped as eager, reloaded by `refresh()` or with an expired object,
+  which was called a lazy load
+- `refresh()` of an object right after the flush that wrote it
+- the `SELECT` the ORM runs by itself before a bulk `update()` or `delete()`
+
+### Upgrading
+
+A baseline written by an earlier version still works: entries that no longer match are
+listed as stale, so record it again to drop them.
+
 ## [0.10.0] - 2026-12-25
 
 ### Added

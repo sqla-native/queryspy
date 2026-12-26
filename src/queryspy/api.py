@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CallInTransactionError",
+    "CartesianLoadError",
     "NPlusOneError",
     "QueryCountError",
     "QuerySpyError",
@@ -44,6 +45,10 @@ class NPlusOneError(QuerySpyError):
     """An N+1 access pattern was detected."""
 
 
+class CartesianLoadError(QuerySpyError):
+    """One query joined two collections side by side."""
+
+
 class CallInTransactionError(QuerySpyError):
     """The outside world was called while a transaction was open."""
 
@@ -56,6 +61,8 @@ def record(
     keep_statements: bool = False,
     orm_only: bool = False,
     external_calls: bool = False,
+    write_loops: bool = False,
+    cartesian_loads: bool = False,
 ) -> Iterator[Recorder]:
     """Record every statement issued inside the block.
 
@@ -68,7 +75,10 @@ def record(
     recorded, so loops of Core statements and ``text()`` reads go unreported.
     The query count still covers everything. ``external_calls=True`` also wraps
     the HTTP clients the application has imported, for the length of the block,
-    and reports a request sent while a transaction is open.
+    and reports a request sent while a transaction is open. ``write_loops=True``
+    reports rows written one statement at a time, and ``cartesian_loads=True`` a
+    query that joins two collections side by side; both need a window that is
+    not narrowed to a session.
     """
     recorder = Recorder(
         capture_stacks=capture_stacks,
@@ -76,6 +86,8 @@ def record(
         keep_statements=keep_statements,
         orm_only=orm_only,
         external_calls=external_calls,
+        write_loops=write_loops,
+        cartesian_loads=cartesian_loads,
     )
     start(recorder)
     try:

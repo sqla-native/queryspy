@@ -46,6 +46,8 @@ N+1 detected: 11 queries for Project.tasks (lazy load)
 | `threshold` | `2` | Repeats required before something is a finding |
 | `capture_stacks` | `True` | Attribute findings to your source lines |
 | `external_calls` | `False` | Report HTTP requests sent while a [transaction is open](detectors.md#call_in_transaction) |
+| `write_loops` | `False` | Report [rows written one at a time](detectors.md#write_loop) |
+| `cartesian_loads` | `False` | Report a query that [joins two collections](detectors.md#cartesian_load) |
 | `add_headers` | `True` | Add `x-queryspy-queries` / `x-queryspy-findings` |
 | `logger` | `logging.getLogger("queryspy")` | Where reports go |
 | `on_report` | `None` | Receive every `RequestReport` yourself |
@@ -70,8 +72,8 @@ fetched from anywhere. It works offline and behind a firewall.
 
 !!! danger "Off by default, and it should stay off in production"
 
-    The panel renders SQL. Bind parameters are **never** captured anywhere in
-    queryspy — a recorded statement keeps its `:param_1` placeholders — so it
+    The panel renders SQL. Bound values are **never** part of a finding — its
+    SQL keeps the `:param_1` placeholders — so it
     shows query *shapes*, never values. That is what makes it safe to look at in
     staging. It still describes your schema in detail, and it is unauthenticated:
     mount it where your other debug surfaces live, or gate it behind whatever you

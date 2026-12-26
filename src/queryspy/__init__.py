@@ -13,11 +13,19 @@ from __future__ import annotations
 
 from ._detect import DEFAULT_THRESHOLD, Finding, detect
 from ._frames import AppFrame
-from ._recorder import CallRecord, ExecutedStatement, QueryRecord, Recorder, SlowStatement
+from ._recorder import (
+    CallRecord,
+    CartesianRecord,
+    ExecutedStatement,
+    QueryRecord,
+    Recorder,
+    SlowStatement,
+)
 from ._report import render_finding, render_findings, render_statements
 from ._serialize import to_dict, to_json, to_sarif
 from .api import (
     CallInTransactionError,
+    CartesianLoadError,
     NPlusOneError,
     QueryCountError,
     QuerySpyError,
@@ -34,6 +42,8 @@ __all__ = [
     "AppFrame",
     "CallInTransactionError",
     "CallRecord",
+    "CartesianLoadError",
+    "CartesianRecord",
     "ExecutedStatement",
     "Finding",
     "NPlusOneError",

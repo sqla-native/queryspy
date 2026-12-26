@@ -11,7 +11,7 @@ finding.
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, joinedload, selectinload, subqueryload, undefer
 
 from queryspy import record
@@ -228,3 +228,16 @@ async def test_a_repeated_probe_on_an_async_session_is_not_a_repeat(async_sessio
         for _ in range(3):
             await async_session.execute(text("SELECT 1"))  # type: ignore[attr-defined]
     assert spy.findings() == []
+
+
+def test_the_select_before_a_bulk_write_is_not_the_application_s(session: Session) -> None:
+    """The ORM finds the objects a bulk write touches with a query of its own."""
+    first = select(Address.id).order_by(Address.id).limit(1).scalar_subquery()
+    with record() as spy:
+        for _ in range(3):
+            session.execute(delete(Address).where(Address.id == first))
+        assert spy.findings() == []
+        for n in (1, 2):
+            session.scalars(select(User).where(User.id == n)).all()
+    (finding,) = spy.findings()
+    assert (finding.kind, finding.count) == ("repeated_statement", 2)

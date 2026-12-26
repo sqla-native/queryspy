@@ -18,7 +18,11 @@ such as ``SELECT 1`` or ``SELECT now()``. Nothing in it depends on an item, so
 running it again is a ping, a clock read or a lock check, never one query per
 item (``is_probe``).
 
-A fourth, ``call_in_transaction``, is a different problem and works from its own
+Two more work from records of their own and are off until asked for:
+``write_loop``, the same thing done with writes, and ``cartesian_load``, one
+query that joins two collections side by side.
+
+The last, ``call_in_transaction``, is a different problem and works from its own
 records: calls to the outside world made while a transaction was open. One is
 enough to report. It is recorded only on request, and ``n_plus_one`` never means
 it.
@@ -29,22 +33,31 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any
+
+from ._batches import is_batched
+from ._writes import describe, writes_on_purpose
 
 if TYPE_CHECKING:
     # Import-time only: _recorder imports detect() at runtime, and routing this
     # edge through TYPE_CHECKING keeps that from being a cycle.
     from ._frames import AppFrame
-    from ._recorder import CallRecord, QueryRecord
+    from ._recorder import CallRecord, CartesianRecord, QueryRecord
+
+    EventRecord = CallRecord | CartesianRecord
 
 __all__ = [
     "CALL_IN_TRANSACTION",
+    "CARTESIAN_LOAD",
     "KINDS",
     "N_PLUS_ONE_KINDS",
+    "WRITE_LOOP",
     "Finding",
     "detect",
     "detect_calls",
+    "detect_cartesian",
+    "detect_writes",
     "is_probe",
     "normalize_literals",
 ]
@@ -52,9 +65,11 @@ __all__ = [
 N_PLUS_ONE_KINDS = ("lazy_load", "column_load", "repeated_statement")
 """The kinds of N+1, in detector order: most precise first."""
 
+WRITE_LOOP = "write_loop"
+CARTESIAN_LOAD = "cartesian_load"
 CALL_IN_TRANSACTION = "call_in_transaction"
 
-KINDS = (*N_PLUS_ONE_KINDS, CALL_IN_TRANSACTION)
+KINDS = (*N_PLUS_ONE_KINDS, WRITE_LOOP, CARTESIAN_LOAD, CALL_IN_TRANSACTION)
 """Every finding kind."""
 
 DEFAULT_THRESHOLD = 2
@@ -144,6 +159,7 @@ def _collect(
     threshold: int,
     claimed: set[int],
     by_step: bool,
+    is_deliberate: Callable[[list[QueryRecord]], bool] = lambda group: False,
 ) -> list[Finding]:
     """Group ``candidates`` (indices into ``records``) and emit findings.
 
@@ -152,9 +168,9 @@ def _collect(
 
     With ``by_step`` a group is counted within each step of the test, and one
     that repeats in several steps is still one finding, described by the step
-    where it repeats most.
+    where it repeats most. A group that ``is_deliberate`` is not reported.
     """
-    grouped: dict[str, dict[int | None, list[int]]] = defaultdict(lambda: defaultdict(list))
+    grouped: dict[str, dict[Any, list[int]]] = defaultdict(lambda: defaultdict(list))
     for index in candidates:
         group_key = key(records[index])
         if group_key is not None:
@@ -162,7 +178,11 @@ def _collect(
 
     findings: list[Finding] = []
     for label, steps in grouped.items():
-        repeated = [indices for indices in steps.values() if len(indices) >= threshold]
+        repeated = [
+            indices
+            for indices in steps.values()
+            if len(indices) >= threshold and not is_deliberate([records[i] for i in indices])
+        ]
         if not repeated:
             continue
         findings.append(_build(kind, label, [records[i] for i in max(repeated, key=len)]))
@@ -182,7 +202,13 @@ def _column_key(record: QueryRecord) -> str | None:
     return record.entity or record.sql
 
 
+def _pages_or_chunks(group: list[QueryRecord]) -> bool:
+    return is_batched((record.statement, record.parameters) for record in group)
+
+
 def _statement_key(record: QueryRecord) -> str | None:
+    if record.is_eager_load:
+        return None
     sql = record.sql
     return None if is_probe(sql) else normalize_literals(sql)
 
@@ -208,23 +234,55 @@ def detect(
 
     remaining = [i for i in everything if i not in claimed]
     findings += _collect(
-        records, remaining, "repeated_statement", _statement_key, threshold, claimed, by_step
+        records,
+        remaining,
+        "repeated_statement",
+        _statement_key,
+        threshold,
+        claimed,
+        by_step,
+        _pages_or_chunks,
     )
 
     findings.sort(key=lambda f: (-f.count, f.label))
     return findings
 
 
-def detect_calls(records: Iterable[CallRecord]) -> list[Finding]:
+def detect_writes(records: list[QueryRecord], *, threshold: int, by_step: bool) -> list[Finding]:
+    """One finding per statement that wrote its rows one at a time."""
+    findings = _collect(
+        records,
+        list(range(len(records))),
+        WRITE_LOOP,
+        lambda record: normalize_literals(record.sql),
+        threshold,
+        set(),
+        by_step,
+        writes_on_purpose,
+    )
+    return [replace(finding, label=describe(finding.sql)) for finding in findings]
+
+
+def detect_calls(records: Iterable[EventRecord]) -> list[Finding]:
     """One finding per host and place in the code that calls it."""
-    grouped: dict[tuple[str, str | None, str | None], list[CallRecord]] = defaultdict(list)
+    return _by_place(CALL_IN_TRANSACTION, records)
+
+
+def detect_cartesian(records: Iterable[EventRecord]) -> list[Finding]:
+    """One finding per set of collections and place in the code that loads them."""
+    return _by_place(CARTESIAN_LOAD, records)
+
+
+def _by_place(kind: str, records: Iterable[EventRecord]) -> list[Finding]:
+    """Findings of a kind that is a problem the first time it happens."""
+    grouped: dict[tuple[str, str | None, str | None], list[EventRecord]] = defaultdict(list)
     for record in records:
         frame = record.frame
         file, function = (None, None) if frame is None else (frame.filename, frame.function)
         grouped[record.label, file, function].append(record)
     findings = [
         Finding(
-            kind=CALL_IN_TRANSACTION,
+            kind=kind,
             label=group[0].label,
             count=len(group),
             sql=group[0].sql,

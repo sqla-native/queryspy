@@ -13,6 +13,9 @@ the stack that issues the query there.
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import text
+
+from queryspy import AppFrame, QueryRecord, detect, record
 
 from .test_plugin import BOILERPLATE
 
@@ -379,8 +382,8 @@ def test_what_runs_outside_the_test_is_one_step(project: pytest.Pytester) -> Non
 
         @pytest.fixture
         def seeded(queryspy, session):
-            find(session, "u0")
-            find(session, "u1")
+            for name in ("u0", "u1"):
+                find(session, name)
 
         def test_it(seeded, queryspy, session):
             (finding,) = queryspy.findings()
@@ -485,3 +488,170 @@ def test_the_test_s_variables_are_released_when_it_ends(project: pytest.Pytester
             assert kept[0]() is None
     """)
     project.runpytest().assert_outcomes(passed=2)
+
+
+POSITIONS = """
+
+def by_name(session, name):
+    return session.scalars(select(User).where(User.name == name)).one()
+
+
+def compare(session):
+    left = by_name(session, "u0")
+    right = by_name(session, "u1")
+    return left, right
+
+
+def compare_addresses(session):
+    left, right = compare(session)
+    return list(left.addresses), list(right.addresses)
+
+
+def compare_with_text(session):
+    query = text("SELECT id FROM user WHERE name = :name")
+    left = session.execute(query, {"name": "u0"}).one()
+    right = session.execute(query, {"name": "u1"}).one()
+    return left, right
+
+
+def names(session, wanted):
+    return [by_name(session, name) for name in wanted]
+
+
+def descend(session, wanted):
+    if wanted:
+        by_name(session, wanted[0])
+        descend(session, wanted[1:])
+
+
+async def compare_async(session):
+    left = (await session.scalars(select(User).where(User.name == "u0"))).one()
+    right = (await session.scalars(select(User).where(User.name == "u1"))).one()
+    return left, right
+
+
+async def names_async(session, wanted):
+    for name in wanted:
+        (await session.scalars(select(User).where(User.name == name))).one()
+"""
+
+
+def test_two_calls_inside_the_application_are_two_places(project: pytest.Pytester) -> None:
+    """The test makes one call. What that call does one after the other is no more
+    a loop than what the test does, for a query and for a lazy load."""
+    project.makepyfile(service="from conftest import *\nfrom sqlalchemy import text" + POSITIONS)
+    project.makepyfile("""
+        import service
+
+        def test_two_lookups(session):
+            service.compare(session)
+
+        def test_two_lazy_loads(session):
+            service.compare_addresses(session)
+
+        def test_two_text_queries(session):
+            service.compare_with_text(session)
+    """)
+    assert outcomes(project) == {"passed": 3}
+
+
+def test_writes_in_two_places_are_not_a_loop(project: pytest.Pytester) -> None:
+    project.makeini("[pytest]\nqueryspy_fail_on = write_loop\n")
+    project.makepyfile("""
+        from conftest import User
+        from sqlalchemy import update
+
+        def rename(session, name):
+            session.execute(update(User).where(User.name == name).values(name=name + "!"))
+
+        def rename_both(session):
+            rename(session, "u0")
+            rename(session, "u1")
+
+        def rename_all(session):
+            for name in ("u0", "u1"):
+                rename(session, name)
+
+        def test_two_places(session):
+            rename_both(session)
+
+        def test_a_loop(session):
+            rename_all(session)
+    """)
+    counts = project.runpytest().parseoutcomes()
+    assert (counts["passed"], counts["failed"]) == (1, 1)
+
+
+def test_the_place_that_repeats_most_is_the_one_reported() -> None:
+    """Whichever of them ran last."""
+    with record() as spy:
+        pass
+    places = ["often"] * 3 + ["seldom"] * 2
+    spy.orm_records.extend(
+        QueryRecord(
+            statement=text("SELECT id FROM user"),
+            is_lazy_load=False,
+            is_column_load=False,
+            entity=None,
+            path=None,
+            uselist=None,
+            frame=AppFrame("app.py", 1, place),
+            step=(place,),
+        )
+        for place in places
+    )
+    (everything,) = detect(spy.orm_records)
+    assert everything.count == 5
+    (finding,) = detect(spy.orm_records, by_step=True)
+    assert finding.count == 3
+    assert finding.frame is not None
+    assert finding.frame.function == "often"
+
+
+def test_a_loop_inside_the_application_is_one_place(project: pytest.Pytester) -> None:
+    """A recursion too: each level is deeper on the stack, and does the same."""
+    project.makepyfile(service="from conftest import *\nfrom sqlalchemy import text" + POSITIONS)
+    project.makepyfile("""
+        import service
+
+        def test_loop(session):
+            service.names(session, ["u0", "u1", "u2"])
+
+        def test_recursion(session):
+            service.descend(session, ["u0", "u1", "u2"])
+    """)
+    assert outcomes(project) == {"failed": 2}
+
+
+def test_places_are_found_through_an_async_session(project: pytest.Pytester) -> None:
+    project.makeini("[pytest]\nasyncio_mode = auto\n")
+    project.makepyfile(
+        service="from conftest import *\nfrom sqlalchemy import text" + POSITIONS,
+        test_async="""
+            import pytest_asyncio
+            import service
+            from conftest import Address, Base, User
+            from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+            from sqlalchemy.pool import StaticPool
+
+            @pytest_asyncio.fixture
+            async def db():
+                engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+                async with engine.begin() as conn:
+                    await conn.run_sync(Base.metadata.create_all)
+                async with AsyncSession(engine) as s:
+                    s.add_all(User(name=f"u{n}", addresses=[Address(email="e")]) for n in range(3))
+                    await s.commit()
+                    s.expunge_all()
+                    yield s
+                await engine.dispose()
+
+            async def test_two_places(db):
+                await service.compare_async(db)
+                await db.run_sync(service.compare_addresses)
+
+            async def test_a_loop(db):
+                await service.names_async(db, ["u0", "u1", "u2"])
+        """,
+    )
+    assert outcomes(project) == {"passed": 1, "failed": 1}

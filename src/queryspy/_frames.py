@@ -17,10 +17,12 @@ from __future__ import annotations
 import os
 import sys
 import sysconfig
+from collections.abc import Iterator
 from dataclasses import dataclass
-from types import FrameType
+from itertools import chain
+from types import CodeType, FrameType
 
-__all__ = ["AppFrame", "calling_frame", "capture_app_frame", "direct_caller"]
+__all__ = ["AppFrame", "call_path", "calling_frame", "capture_app_frame", "direct_caller"]
 
 # Walking the whole stack on every query is the single largest cost in the hot
 # path, so cap it. Real application stacks put the offending line well within
@@ -120,12 +122,12 @@ def _function_name(frame: FrameType) -> str:
     return name
 
 
-def _walk(frame: FrameType | None, roots: tuple[str, ...]) -> AppFrame | None:
+def _walk(frame: FrameType | None) -> AppFrame | None:
     """Return the first non-library frame at or above ``frame``."""
     depth = 0
     while frame is not None and depth < _MAX_DEPTH:
         filename = frame.f_code.co_filename
-        if not _is_library_frame(filename, roots):
+        if not _is_library_cached(filename):
             return AppFrame(
                 filename=filename,
                 lineno=frame.f_lineno,
@@ -136,25 +138,23 @@ def _walk(frame: FrameType | None, roots: tuple[str, ...]) -> AppFrame | None:
     return None
 
 
-def _greenlet_frames() -> list[FrameType | None]:
+def _greenlet_frames() -> Iterator[FrameType | None]:
     """Frames of the greenlets that spawned this one, nearest first.
 
-    ``greenlet`` is imported lazily and optionally: it is not a dependency of
-    this package, it ships with ``sqlalchemy[asyncio]``, and it is only ever
-    present in exactly the situation this fallback exists for. Parent chains are
-    acyclic and rooted at the main greenlet, so the walk always terminates.
+    ``greenlet`` is not a dependency of this package: it ships with
+    ``sqlalchemy[asyncio]``, and is only ever present in exactly the situation
+    this fallback exists for. It is looked up, never imported: code that runs in
+    a greenlet has imported it, and a failed import would search the disk again
+    for every statement. Parent chains are acyclic and rooted at the main
+    greenlet, so the walk always terminates.
     """
-    try:
-        import greenlet
-    except ImportError:
-        return []
-
-    frames: list[FrameType | None] = []
+    greenlet = sys.modules.get("greenlet")
+    if greenlet is None:
+        return
     current = getattr(greenlet.getcurrent(), "parent", None)
     while current is not None:
-        frames.append(getattr(current, "gr_frame", None))
+        yield getattr(current, "gr_frame", None)
         current = getattr(current, "parent", None)
-    return frames
 
 
 def capture_app_frame() -> AppFrame | None:
@@ -164,12 +164,33 @@ def capture_app_frame() -> AppFrame | None:
     Returns ``None`` when no such frame exists anywhere - for example when a
     query is issued directly from library code.
     """
-    roots = _roots()
-    for frame in (sys._getframe(1), *_greenlet_frames()):
-        found = _walk(frame, roots)
+    for frame in chain((sys._getframe(1),), _greenlet_frames()):
+        found = _walk(frame)
         if found is not None:
             return found
     return None
+
+
+def call_path(until: CodeType) -> tuple[tuple[CodeType, int], ...]:
+    """Where every function of the application on the stack is, innermost first,
+    up to and including the one running ``until``.
+
+    A loop comes back to one place, so its runs share a path. Two calls written
+    one after the other do not. The place is the bytecode offset and not the
+    line, so two calls on one line differ. A place that recurs is kept once:
+    however deep a recursion goes, it is the same work at every level.
+    """
+    path: dict[tuple[CodeType, int], None] = {}
+    for start in chain((sys._getframe(1),), _greenlet_frames()):
+        frame = start
+        while frame is not None:
+            code = frame.f_code
+            if not _is_library_cached(code.co_filename):
+                path[code, frame.f_lasti] = None
+            if code is until:
+                return tuple(path)
+            frame = frame.f_back
+    return tuple(path)
 
 
 def calling_frame() -> AppFrame | None:

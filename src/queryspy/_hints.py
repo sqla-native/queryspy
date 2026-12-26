@@ -48,10 +48,33 @@ def _call_hint(finding: Finding) -> str:
     )
 
 
+_WRITE_FIXES = {
+    "INSERT": "session.add_all(...) and one flush, or session.execute(insert(...), rows)",
+    "UPDATE": "update(...).where(...id.in_(ids)), or session.execute(update(...), rows) "
+    "when each row gets values of its own",
+    "DELETE": "delete(...).where(...id.in_(ids))",
+}
+
+
+def _write_hint(finding: Finding) -> str:
+    fix = _WRITE_FIXES.get(finding.label.split()[0], "session.execute(statement, rows)")
+    return f"write the rows together: {fix}"
+
+
+def _cartesian_hint(finding: Finding) -> str:
+    others = " and ".join(finding.label.split(" + ")[1:])
+    return (
+        f"load {others} with selectinload() instead of joinedload(), or lazy='selectin' "
+        f"on the mapping: one more query each, and no row per pair"
+    )
+
+
 _HINTS = {
     "lazy_load": _relationship_hint,
     "column_load": _column_hint,
     "repeated_statement": _repeated_hint,
+    "write_loop": _write_hint,
+    "cartesian_load": _cartesian_hint,
     "call_in_transaction": _call_hint,
 }
 

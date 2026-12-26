@@ -624,3 +624,125 @@ def test_the_fixture_follows_orm_only(project: pytest.Pytester) -> None:
         "    assert queryspy.findings() == []\n",
     )
     run(project).assert_outcomes(passed=1)
+
+
+@pytest.mark.parametrize(
+    ("kinds", "error"),
+    [
+        ("write_loop", "NPlusOneError"),
+        ("cartesian_load", "CartesianLoadError"),
+        ("call_in_transaction", "CallInTransactionError"),
+        ("write_loop,cartesian_load", "NPlusOneError"),
+        ("cartesian_load,call_in_transaction", "QuerySpyError"),
+        ("n_plus_one", None),
+    ],
+)
+def test_each_kind_that_is_off_by_default_fails_once_named(
+    pytester: pytest.Pytester, kinds: str, error: str | None
+) -> None:
+    pytester.makeini(f"[pytest]\nqueryspy_fail_on = {kinds}\n")
+    pytester.makepyfile("""
+        import urllib3
+        import pytest
+        from sqlalchemy import ForeignKey, create_engine, select, update
+        from sqlalchemy.orm import (
+            DeclarativeBase, Mapped, Session, joinedload, mapped_column, relationship
+        )
+
+        class Base(DeclarativeBase):
+            id: Mapped[int] = mapped_column(primary_key=True)
+
+        class Shop(Base):
+            __tablename__ = "shop"
+            size: Mapped[int]
+            staff: Mapped[list["Staff"]] = relationship()
+            stock: Mapped[list["Stock"]] = relationship()
+
+        class Staff(Base):
+            __tablename__ = "staff"
+            shop_id: Mapped[int] = mapped_column(ForeignKey("shop.id"))
+
+        class Stock(Base):
+            __tablename__ = "stock"
+            shop_id: Mapped[int] = mapped_column(ForeignKey("shop.id"))
+
+        def work(engine):
+            with Session(engine) as session:
+                both = joinedload(Shop.staff), joinedload(Shop.stock)
+                session.scalars(select(Shop).options(*both)).unique().all()
+                for n in (1, 2):
+                    session.execute(update(Shop).where(Shop.id == n).values(size=n))
+                with pytest.raises(urllib3.exceptions.HTTPError):
+                    urllib3.PoolManager().request(
+                        "GET", "http://api.invalid", retries=False, timeout=0.2
+                    )
+
+        def test_all_three(queryspy):
+            engine = create_engine("sqlite://")
+            Base.metadata.create_all(engine)
+            work(engine)
+            engine.dispose()
+            print("found", sorted({finding.kind for finding in queryspy.findings()}))
+    """)
+    result = pytester.runpytest("-rP")
+    if error is None:
+        result.assert_outcomes(passed=1)
+        result.stdout.fnmatch_lines(["found []"])
+    else:
+        result.assert_outcomes(failed=1)
+        result.stdout.fnmatch_lines([f"*{error}*", f"found {sorted(kinds.split(','))}"])
+
+
+def test_a_marker_that_says_nothing_of_the_budget_keeps_it(pytester: pytest.Pytester) -> None:
+    pytester.makeconftest(BOILERPLATE)
+    pytester.makeini("[pytest]\nqueryspy_budget = 1\n")
+    pytester.makepyfile("""
+        import pytest
+        from sqlalchemy import text
+
+        @pytest.mark.queryspy(threshold=5)
+        def test_two(session):
+            session.execute(text("SELECT 1"))
+            session.execute(text("SELECT 2"))
+    """)
+    result = pytester.runpytest()
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*expected at most 1 queries, got 2*"])
+
+
+def test_a_kind_the_session_named_is_recorded_in_a_test_that_names_another(
+    pytester: pytest.Pytester,
+) -> None:
+    """The report covers the whole suite, whichever test is let off."""
+    pytester.makeconftest(BOILERPLATE)
+    pytester.makeini("[pytest]\nqueryspy_fail_on = write_loop\n")
+    pytester.makepyfile("""
+        import pytest
+        from conftest import User
+        from sqlalchemy import update
+
+        @pytest.mark.queryspy(fail_on="cartesian_load")
+        def test_writes(session):
+            for n in (1, 2):
+                session.execute(update(User).where(User.id == n).values(name="x"))
+    """)
+    pytester.runpytest("--queryspy-report=out.json").assert_outcomes(passed=1)
+    report = json.loads((pytester.path / "out.json").read_text())
+    assert [finding["kind"] for finding in report["findings"]] == ["write_loop"]
+
+
+def test_the_marker_is_found_among_others(pytester: pytest.Pytester) -> None:
+    pytester.makeconftest(BOILERPLATE)
+    pytester.makeini("[pytest]\nqueryspy_budget = 1\n")
+    pytester.makepyfile("""
+        import pytest
+        from sqlalchemy import text
+
+        @pytest.mark.usefixtures("session")
+        @pytest.mark.queryspy(max_queries=2)
+        @pytest.mark.usefixtures("session")
+        def test_two(session):
+            session.execute(text("SELECT 1"))
+            session.execute(text("SELECT 2"))
+    """)
+    pytester.runpytest().assert_outcomes(passed=1)

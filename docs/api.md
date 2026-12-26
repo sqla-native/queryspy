@@ -18,7 +18,9 @@ Each accepts an optional `session=` to narrow ORM-level records to one session.
 `record()` also accepts `capture_stacks=False`, `keep_statements=True` and
 `orm_only=True`, which records only what the ORM runs as a `SELECT`, as before
 0.7, and `external_calls=True`, which also records HTTP requests sent while a
-[transaction is open](detectors.md#call_in_transaction). `no_n_plus_one()` accepts `threshold=`.
+[transaction is open](detectors.md#call_in_transaction). `write_loops=True` and
+`cartesian_loads=True` turn on [`write_loop`](detectors.md#write_loop) and
+[`cartesian_load`](detectors.md#cartesian_load). `no_n_plus_one()` accepts `threshold=`.
 
 ## Recorder
 
@@ -31,14 +33,16 @@ Returned by every context manager.
 | `slowest` | `SlowStatement \| None` | The single slowest statement, with its duration |
 | `orm_records` | `list[QueryRecord]` | ORM-level executions |
 | `call_records` | `list[CallRecord]` | HTTP requests sent while a transaction was open: `label`, `sql`, `frame` |
+| `write_records` | `list[QueryRecord]` | Single-row writes, with `write_loops=True` |
+| `cartesian_records` | `list[CartesianRecord]` | Queries that joined two collections: `label`, `sql`, `frame` |
 | `findings(threshold=2)` | `list[Finding]` | Problems, worst first |
 
 ## Finding
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `kind` | `str` | `lazy_load`, `column_load`, `repeated_statement` or `call_in_transaction` |
-| `label` | `str` | `User.addresses`, an entity name, the SQL, or `POST api.example.com` |
+| `kind` | `str` | `lazy_load`, `column_load`, `repeated_statement`, `write_loop`, `cartesian_load` or `call_in_transaction` |
+| `label` | `str` | `User.addresses`, an entity name, the SQL, `UPDATE orders`, `Author.articles + Author.links` or `POST api.example.com` |
 | `count` | `int` | Round trips, or calls, this finding aggregates |
 | `sql` | `str` | The statement template; for a call, the last statement before it |
 | `frame` | `AppFrame \| None` | Where in your code it came from |
@@ -55,6 +59,8 @@ One ORM-level statement execution.
 | `sql` | Statement template — bind parameters stay as placeholders. Rendered lazily and cached, because rendering is expensive and most records are never reported |
 | `is_lazy_load` | `lazy_loaded_from` was set. **Not** `is_relationship_load` |
 | `is_column_load` | Per-instance column round trip |
+| `is_eager_load` | One of SQLAlchemy's own loader queries, never a repeat |
+| `parameters` | Values passed next to the statement, kept to tell paging from a loop. Never in a finding, a report or a baseline |
 | `entity`, `path`, `uselist`, `frame` | Attribution |
 
 ## Exceptions
@@ -63,6 +69,7 @@ One ORM-level statement execution.
 AssertionError
 └── QuerySpyError
     ├── CallInTransactionError
+    ├── CartesianLoadError
     ├── QueryCountError
     └── NPlusOneError
 ```

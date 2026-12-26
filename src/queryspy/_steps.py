@@ -32,10 +32,11 @@ import asyncio
 import sys
 import threading
 from collections.abc import Iterator
+from itertools import chain
 from types import CodeType, FrameType
 from typing import Any
 
-from ._frames import _greenlet_frames
+from ._frames import _greenlet_frames, call_path
 
 __all__ = ["TestSteps"]
 
@@ -88,6 +89,11 @@ class TestSteps:
             self._frame = self._find()
         return None if self._frame is None else self._frame.f_lasti
 
+    def position(self) -> tuple[Any, ...]:
+        """The step, and the way from it to the statement being run: a function
+        the test calls once may itself do two things one after the other."""
+        return (self.current(), *call_path(self._code))
+
     def close(self) -> None:
         """Let go of the frame, and of every local variable it keeps alive: one of
         them is often the recorder that holds this object."""
@@ -98,7 +104,7 @@ class TestSteps:
         # and would keep the test's variables alive until the next collection.
         here = threading.get_ident() == self._thread
         owner = sys._getframe(1) if here else sys._current_frames().get(self._thread)
-        for stack in (owner, *_greenlet_frames()):
+        for stack in chain((owner,), _greenlet_frames()):
             found = _frame_running(self._code, stack)
             if found is not None:
                 return found

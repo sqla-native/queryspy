@@ -88,13 +88,33 @@ is looked for on the stack of the thread running the test, on the parent
 greenlets, and among the tasks suspended in the event loop, because a test
 client runs the app in another thread or task.
 
-When it is not found, statements fall back to one shared step. So steps can only
+The same question comes back one level down: a function the test calls once may run
+two queries one after the other. So a statement's place is the step plus the
+position of every application function between the test and the statement, each
+position kept once, which makes a recursion one place however deep it goes.
+
+When the test function is not found, statements fall back to one shared step. So steps can only
 split a group, never form one: at worst a finding is missed, and none is
 invented.
 
 Measured on a project generated from aegis-stack, 2,779 tests: 67 findings
 without steps, 6 with them, none of them new. The 6 are an account looked up
 twice in one sign-in, and a loop written in a test.
+
+## Values are compared, never reported
+
+A walk through pages and a loop over items run the same SQL. The difference is in the
+values: a loop changes one the statement compares for equality, a walk moves only its
+cursor. So once a group reaches the threshold its values are read, compared and
+dropped. No finding, report, panel or baseline holds one.
+
+## Each shape of statement is rendered once
+
+Rendering SQL is a full compile and was the largest part of the cost of a record.
+SQLAlchemy's own cache key holds the structure of a statement without its values, so
+queryspy renders each structure once. In a profile, less than 1% of
+the time was queryspy's own grouping; the rest is SQLAlchemy and the walk up the
+Python stack, which is why a compiled core would not make it faster.
 
 ## Non-goal: unused eager-load detection
 

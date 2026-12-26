@@ -65,6 +65,7 @@ def test_admin_report(session): ...
 | `queryspy_fail_on = n_plus_one` | The ini equivalent of `--queryspy-strict` |
 | `queryspy_fail_on = lazy_load,column_load` | Fail only on the listed finding kinds (see below) |
 | `queryspy_fail_on = n_plus_one,call_in_transaction` | Also fail on an HTTP request sent while a [transaction is open](detectors.md#call_in_transaction) |
+| `queryspy_fail_on = n_plus_one,write_loop,cartesian_load` | Also fail on [rows written one at a time](detectors.md#write_loop) and on [two collections joined in one query](detectors.md#cartesian_load) |
 | `queryspy_budget = 10` | Maximum statements per test |
 | `queryspy_capture_stacks = false` | Skip source attribution |
 | `queryspy_orm_only = true` | Record only what the ORM runs as a `SELECT`, the scope before 0.7: loops of Core statements and `text()` reads are not reported |
@@ -82,8 +83,9 @@ queryspy_budget = 25
 
 `queryspy_fail_on` also takes a comma-separated list of
 [finding kinds](detectors.md): `lazy_load`, `column_load`,
-`repeated_statement` and `call_in_transaction`. Only those fail a test; the others are still recorded,
-so they show up in a report and can be baselined.
+`repeated_statement`, `write_loop`, `cartesian_load` and `call_in_transaction`.
+Only those fail a test. The first three are recorded either way, so they show up in
+a report and can be baselined; the others are recorded only once they are named.
 
 ```toml
 [tool.pytest.ini_options]
@@ -103,14 +105,15 @@ quietly turn the gate off.
     The wrapper stays inert unless a policy asks for something, so a suite using
     neither the marker nor the flag pays nothing.
 
-    When it is active, recording adds roughly 40% to query time — measured by
-    `scripts/benchmark.py`, which is committed so the number stays checkable.
-    About a quarter of that is stack capture; `queryspy_capture_stacks = false`
-    keeps the counts and drops the source lines.
+    When it is active, recording adds about 20 microseconds to a query, whatever
+    the database takes to answer it. A suite of 300 short tests on SQLite, where
+    queries are almost free, took 7 to 10% longer. `scripts/benchmark.py` measures
+    the cost per query and is committed, so the number stays checkable.
+    About an eighth of it is stack capture; `queryspy_capture_stacks = false` keeps
+    the counts and drops the source lines.
 
-    Rendering a statement to SQL is deliberately deferred until a record is
-    actually reported. Doing it eagerly, as queryspy did before 0.3, was roughly
-    half of all recording overhead on its own.
+    Rendering a statement to SQL costs more than all of that, so it happens once
+    per shape of statement and only when the records are read.
 
 ## Budget failures
 

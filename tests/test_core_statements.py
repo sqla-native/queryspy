@@ -379,3 +379,32 @@ def test_orm_only_beside_a_full_recorder(engine: Engine) -> None:
             conn.execute(select(USERS).where(USERS.c.id == user_id)).all()
     assert _summary(full) == [("repeated_statement", 3)]
     assert narrow.findings() == []
+
+
+def test_a_loop_of_driver_sql_is_reported(engine: Engine) -> None:
+    """``exec_driver_sql()`` skips the event every other statement passes."""
+    with engine.connect() as connection, record() as spy:
+        for n in (1, 2, 3):
+            connection.exec_driver_sql("SELECT name FROM user WHERE id = ?", (n,)).all()
+    (finding,) = spy.findings()
+    assert (finding.kind, finding.count) == ("repeated_statement", 3)
+    assert finding.frame is not None
+    assert finding.frame.function == "test_a_loop_of_driver_sql_is_reported"
+
+
+def test_driver_sql_that_writes_is_not_a_read(engine: Engine) -> None:
+    with engine.connect() as connection, record() as spy:
+        for n in (1, 2, 3):
+            connection.exec_driver_sql("UPDATE user SET name = 'x' WHERE id = ?", (n,))
+    assert spy.findings() == []
+    assert spy.query_count == 3
+
+
+@pytest.mark.parametrize("narrowed", ["orm_only", "session"])
+def test_a_narrowed_window_leaves_driver_sql_out(engine: Engine, narrowed: str) -> None:
+    with Session(engine) as other, engine.connect() as connection:
+        options = {"orm_only": True} if narrowed == "orm_only" else {"session": other}
+        with record(**options) as spy:
+            for n in (1, 2, 3):
+                connection.exec_driver_sql("SELECT name FROM user WHERE id = ?", (n,)).all()
+    assert spy.findings() == []
