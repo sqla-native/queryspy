@@ -29,7 +29,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
-from weakref import WeakKeyDictionary, WeakSet
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import event
 from sqlalchemy.orm import InstanceState, InstrumentedAttribute, Mapper, ORMExecuteState, Session
@@ -63,10 +63,6 @@ class EagerLoad:
     found: bool = False
     """Whether the database had anything to load. An empty collection that nobody
     read says nothing about the query: with rows in it, it might be read."""
-    parents: WeakSet[InstanceState[Any]] = field(default_factory=WeakSet, repr=False)
-
-    def found_something(self) -> bool:
-        return self.found or any(state.dict.get(self.key) for state in self.parents)
 
 
 @dataclass(frozen=True, eq=False)
@@ -115,8 +111,7 @@ def uses(loads: Iterable[EagerLoad]) -> list[EagerUse]:
             count=len(group),
         )
         for (label, _, _), group in places.items()
-        if any(load.used or load.found_something() for load in group)
-        and unread.isdisjoint(group[0].within)
+        if any(load.used or load.found for load in group) and unread.isdisjoint(group[0].within)
     ]
 
 
@@ -169,7 +164,6 @@ def _begin(context: Any) -> dict[Any, EagerLoad]:
     asked: Asked | None = context.execution_options.get(_NOTE)
     if asked is None:
         return {}
-    above = [_label(relationship) for relationship in _path_of(context)]
     loads: dict[Any, EagerLoad] = {}
     for path in sorted(_asked_for(context), key=len):
         *outer, relationship = path
@@ -179,7 +173,7 @@ def _begin(context: Any) -> dict[Any, EagerLoad]:
             loads[relationship] = EagerLoad(
                 label=_label(relationship),
                 key=relationship.key,
-                within=(*above, *map(_label, outer)),
+                within=tuple(map(_label, outer)),
                 statement=context.query,
                 frame=asked.frame,
             )
@@ -198,7 +192,7 @@ def _on_load(state: InstanceState[Any], context: Any, *attributes: Any) -> None:
     if loads is None:
         loads = outermost.attributes[_NOTE] = _begin(outermost)
     if outermost is not context:
-        for relationship in _path_of(context)[-1:]:
+        for relationship in _path_of(context):
             if relationship in loads:
                 loads[relationship].found = True
     for relationship, load in loads.items():
@@ -211,7 +205,6 @@ def _follow(state: InstanceState[Any], load: EagerLoad) -> None:
         load.used = True
         return
     load.found = load.found or bool(state.dict.get(load.key))
-    load.parents.add(state)
     _loads.setdefault(state, {}).setdefault(load.key, []).append(load)
 
 

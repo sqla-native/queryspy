@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import enum
+import warnings
 from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
 from sqlalchemy import (
+    Column,
     Engine,
     ForeignKey,
     Index,
+    Integer,
+    MetaData,
     String,
+    Table,
     UniqueConstraint,
     create_engine,
     delete,
@@ -86,6 +91,13 @@ class Tag(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(50))
     color: Mapped[str] = mapped_column(String(50))
+
+
+class Seat(Base):
+    __tablename__ = "seat"
+
+    row: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[int] = mapped_column(primary_key=True)
 
 
 @pytest.fixture
@@ -243,6 +255,11 @@ def test_a_relationship_over_a_bare_foreign_key(
     assert _missing(spy) == ["order.customer_id"]
 
 
+def test_a_key_of_several_columns_starts_with_its_first(engine: Engine) -> None:
+    assert _run(engine, select(Seat).where(Seat.row == 1)) == []
+    assert _run(engine, select(Seat).where(Seat.number == 1)) == ["seat.number"]
+
+
 def test_an_index_only_the_database_has(engine: Engine) -> None:
     with engine.begin() as connection:
         connection.exec_driver_sql("CREATE INDEX by_hand ON customer (email, region)")
@@ -317,6 +334,38 @@ def test_a_translated_schema(bare: Engine) -> None:
         connection.exec_driver_sql("CREATE INDEX tenant.by_hand ON customer (email)")
     _indexes._in_database.clear()
     assert _run(tenant, select(Customer).where(Customer.email == "a")) == []
+
+
+def test_a_schema_that_is_not_translated(bare: Engine) -> None:
+    with bare.begin() as connection:
+        connection.exec_driver_sql("ATTACH ':memory:' AS shared")
+        connection.exec_driver_sql("CREATE TABLE shared.rate (id INT, code INT)")
+        connection.exec_driver_sql("CREATE INDEX shared.by_hand ON rate (code)")
+        connection.exec_driver_sql("CREATE TABLE rate (id INT, code INT)")
+    in_shared = Table(
+        "rate", MetaData(), Column("id", Integer), Column("code", Integer), schema="shared"
+    )
+    in_main = Table("rate", MetaData(), Column("code", Integer))
+    for_main = bare.execution_options(schema_translate_map={None: "tenant"})
+    for_another = bare.execution_options(schema_translate_map={"other": "tenant"})
+    assert _run(for_main, select(in_shared).where(in_shared.c.code == 1)) == []
+    assert _run(for_main, select(in_shared).where(in_shared.c.id == 1)) == ["rate.id"]
+    assert _run(for_another, select(in_main).where(in_main.c.code == 1)) == ["rate.code"]
+
+
+def test_a_warning_of_the_driver_stays_a_warning(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tables = engine.dialect.get_table_names
+
+    def warn(*args: Any, **kwargs: Any) -> list[str]:
+        warnings.warn("old driver", DeprecationWarning, stacklevel=1)
+        return tables(*args, **kwargs)
+
+    monkeypatch.setattr(engine.dialect, "get_table_names", warn)
+    with pytest.warns(DeprecationWarning, match="old driver"):
+        found = _run(engine, select(Customer).where(Customer.email == "a"))
+    assert found == ["customer.email"]
 
 
 def test_it_is_off_until_named_and_follows_the_other_switches(engine: Engine) -> None:

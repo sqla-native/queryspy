@@ -7,14 +7,16 @@ from collections.abc import Callable, Iterator
 from typing import Any, ClassVar
 
 import pytest
-from sqlalchemy import Engine, ForeignKey, create_engine, inspect, select
+from sqlalchemy import Engine, ForeignKey, create_engine, event, inspect, select
 from sqlalchemy.ext.associationproxy import AssociationProxy, association_proxy
 from sqlalchemy.ext.asyncio import AsyncAttrs, AsyncSession, create_async_engine
 from sqlalchemy.orm import (
     DeclarativeBase,
     InstanceState,
     InstrumentedAttribute,
+    Load,
     Mapped,
+    Mapper,
     Session,
     contains_eager,
     immediateload,
@@ -27,7 +29,7 @@ from sqlalchemy.orm import (
 )
 from sqlalchemy.pool import StaticPool
 
-from queryspy import Finding, Recorder, ignore, record
+from queryspy import Finding, Recorder, _eager, ignore, record
 from queryspy._recorder import listeners_installed
 
 
@@ -261,9 +263,10 @@ def test_nothing_to_load_says_nothing(engine: Engine, loader: Any) -> None:
             .all()
         ),
         lambda s: _customers(s, selectinload("*")),
+        lambda s: _customers(s, Load(Customer).selectinload("*")),
         lambda s: s.execute(select(Customer.id)).all(),
     ],
-    ids=["mapping", "lazyload", "contains_eager", "wildcard", "columns"],
+    ids=["mapping", "lazyload", "contains_eager", "wildcard", "wildcard_of_one", "columns"],
 )
 def test_what_the_query_did_not_ask_for(engine: Engine, work: Callable[[Session], object]) -> None:
     assert _labels(engine, work) == []
@@ -311,15 +314,36 @@ def test_objects_that_were_there_already(engine: Engine) -> None:
     assert _labels(engine, adds_nothing) == []
 
 
-def test_related_objects_that_were_there_already(engine: Engine) -> None:
-    """Nothing is loaded for them, and yet the relationship was filled."""
+@pytest.mark.parametrize(
+    ("loader", "unused"),
+    [
+        (joinedload, ["Order.customer"]),
+        (selectinload, ["Order.customer"]),
+        (subqueryload, ["Order.customer"]),
+        (immediateload, []),
+    ],
+)
+def test_related_objects_that_were_there_already(
+    engine: Engine, loader: Any, unused: list[str]
+) -> None:
+    """The relationship is filled with them. ``immediateload()`` finds them in the
+    session and sends nothing, so there it costs nothing either."""
 
     def work(session: Session) -> None:
         customers = _customers(session)
-        orders = session.scalars(select(Order).options(joinedload(Order.customer))).all()
+        orders = session.scalars(select(Order).options(loader(Order.customer))).all()
         assert len(orders) > len(customers)
 
-    assert _labels(engine, work) == ["Order.customer"]
+    assert _labels(engine, work) == unused
+
+
+@pytest.mark.parametrize("loader", LOADERS)
+def test_a_collection_of_objects_that_were_there_already(engine: Engine, loader: Any) -> None:
+    def work(session: Session) -> None:
+        orders = session.scalars(select(Order)).all()
+        assert len(_customers(session, loader(Customer.orders))) < len(orders)
+
+    assert _labels(engine, work) == ["Customer.orders"]
 
 
 def test_an_eager_load_of_a_subclass(engine: Engine) -> None:
@@ -451,6 +475,33 @@ def test_only_the_relationship_is_switched_and_only_meanwhile(engine: Engine) ->
     assert _kinds_of_descriptor() == _kinds_of_descriptor(Company) == before
     assert InstanceState.__dict__["attrs"] is attrs
     assert not listeners_installed()
+
+
+def _a_listener(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    event.listen(Mapper, "load", _eager._on_load, raw=True)
+    return lambda: event.remove(Mapper, "load", _eager._on_load)
+
+
+def _the_property(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    monkeypatch.setattr(InstanceState, "attrs", property(_eager._watched_attrs))
+    return monkeypatch.undo
+
+
+def _a_descriptor(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    monkeypatch.setattr(_eager, "_switched", [Customer.orders])
+    return monkeypatch.undo
+
+
+@pytest.mark.parametrize("leave", [_a_listener, _the_property, _a_descriptor])
+def test_any_part_left_behind_counts(
+    monkeypatch: pytest.MonkeyPatch, leave: Callable[[pytest.MonkeyPatch], Callable[[], None]]
+) -> None:
+    """What the tests about cleaning up rely on."""
+    assert not _eager.installed()
+    put_back = leave(monkeypatch)
+    assert _eager.installed()
+    put_back()
+    assert not _eager.installed()
 
 
 def test_it_is_all_put_back_after_an_error(engine: Engine) -> None:
