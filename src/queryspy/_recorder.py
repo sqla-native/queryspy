@@ -416,16 +416,25 @@ def _on_flush(session: Session, flush_context: Any) -> None:
     _just_written.update(inspect(obj) for obj in written if classes[type(obj)] == 1)
 
 
-def _reads_back_a_write(state: ORMExecuteState) -> bool:
+def _reloaded(state: ORMExecuteState) -> Any:
+    """The object whose missing columns this statement loads, or ``None``.
+
+    The same as ``is_column_load``, except that SQLAlchemy 2.0.13 does not say so
+    for the columns a subclass keeps in a table of its own.
+    """
+    options = state.execution_options.get("_sa_orm_load_options")
+    return getattr(options, "_refresh_state", None)
+
+
+def _reads_back_a_write(reloaded: Any) -> bool:
     """Whether this reload reads what the flush before it wrote.
 
     A repository that saves an object and refreshes it, to see the server's
     defaults, asks for that once per save. It is part of the write, and there is
     nothing to batch it with. A second reload of the same write is not."""
-    written = getattr(state.load_options, "_refresh_state", None)
-    if not state.is_column_load or written not in _just_written:
+    if reloaded not in _just_written:
         return False
-    _just_written.discard(written)
+    _just_written.discard(reloaded)
     return True
 
 
@@ -462,20 +471,22 @@ def _plain_record(
 
 
 def _orm_record(
-    state: ORMExecuteState, frame: AppFrame | None, step: Step | None
+    state: ORMExecuteState, reloaded: Any, frame: AppFrame | None, step: Step | None
 ) -> QueryRecord | None:
-    if not state.is_select:
+    if reloaded is None and not state.is_select:
         # ``text()`` run through a Session. Its load options do not exist, and
         # reading ``lazy_loaded_from`` would raise inside the user's execute.
         return _plain_record(state.statement, frame, step)
     path, uselist = _describe_path(state)
-    is_lazy_load = state.lazy_loaded_from is not None and not _is_refreshing(state)
-    if _reads_back_a_write(state):
+    is_lazy_load = (
+        reloaded is None and state.lazy_loaded_from is not None and not _is_refreshing(state)
+    )
+    if _reads_back_a_write(reloaded):
         return None
     return QueryRecord(
         statement=state.statement,
         is_lazy_load=is_lazy_load,
-        is_column_load=bool(state.is_column_load),
+        is_column_load=reloaded is not None,
         entity=_describe_entity(state),
         path=path,
         uselist=uselist,
@@ -504,16 +515,19 @@ def _on_orm_execute(state: ORMExecuteState) -> None:
     if _is_part_of_a_bulk_write(state):
         return
     active = _active.get()
-    if not active or not (state.is_select or _is_text_read(state.statement)):
+    if not active:
         return
-    is_select = bool(state.is_select)
+    reloaded = _reloaded(state)
+    is_select = bool(state.is_select) or reloaded is not None
+    if not is_select and not _is_text_read(state.statement):
+        return
     listeners = [
         rec for rec in active if rec._accepts(state.session) and (is_select or not rec.orm_only)
     ]
     if not listeners:
         return
     frame = capture_app_frame() if any(rec.capture_stacks for rec in listeners) else None
-    record = _orm_record(state, frame, _current_position(listeners))
+    record = _orm_record(state, reloaded, frame, _current_position(listeners))
     if record is not None:
         for recorder in listeners:
             recorder.orm_records.append(record)
