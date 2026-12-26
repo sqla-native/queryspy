@@ -5,8 +5,15 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from sqlalchemy import select
-from sqlalchemy.orm import Session, immediateload
+from sqlalchemy import ForeignKey, create_engine, select
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    Session,
+    immediateload,
+    mapped_column,
+    relationship,
+)
 
 from queryspy import Recorder, record
 
@@ -82,6 +89,38 @@ def test_an_eager_relationship_reloaded_with_its_object_is_not_a_lazy_load(
         for team in session.scalars(select(Team)).all():
             session.refresh(team, ["members"])
     assert _kinds(spy) == [("column_load", 3)]
+
+
+def test_what_an_eager_load_brings_in_is_not_what_was_refreshed() -> None:
+    """The refreshed object asked for its rooms once. Each room asking for its
+    chairs is one query per room, by the mapping's own ``lazy="immediate"``."""
+
+    class Model(DeclarativeBase):
+        id: Mapped[int] = mapped_column(primary_key=True)
+
+    class Chair(Model):
+        __tablename__ = "chair"
+        room_id: Mapped[int] = mapped_column(ForeignKey("room.id"))
+
+    class Room(Model):
+        __tablename__ = "room"
+        house_id: Mapped[int] = mapped_column(ForeignKey("house.id"))
+        chairs: Mapped[list[Chair]] = relationship(Chair, lazy="immediate")
+
+    class House(Model):
+        __tablename__ = "house"
+        rooms: Mapped[list[Room]] = relationship(Room, lazy="selectin")
+
+    engine = create_engine("sqlite://")
+    Model.metadata.create_all(engine)
+    with Session(engine) as session:
+        house = House(rooms=[Room(), Room(), Room()])
+        session.add(house)
+        session.commit()
+        with record() as spy:
+            session.refresh(house)
+    engine.dispose()
+    assert _kinds(spy) == [("lazy_load", 3)]
 
 
 def test_a_lazy_load_is_still_one_next_to_a_refresh(session: Session) -> None:

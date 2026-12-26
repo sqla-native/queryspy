@@ -624,3 +624,70 @@ def test_the_fixture_follows_orm_only(project: pytest.Pytester) -> None:
         "    assert queryspy.findings() == []\n",
     )
     run(project).assert_outcomes(passed=1)
+
+
+@pytest.mark.parametrize(
+    ("kinds", "error"),
+    [
+        ("write_loop", "NPlusOneError"),
+        ("cartesian_load", "CartesianLoadError"),
+        ("call_in_transaction", "CallInTransactionError"),
+        ("write_loop,cartesian_load", "NPlusOneError"),
+        ("cartesian_load,call_in_transaction", "QuerySpyError"),
+        ("n_plus_one", None),
+    ],
+)
+def test_each_kind_that_is_off_by_default_fails_once_named(
+    pytester: pytest.Pytester, kinds: str, error: str | None
+) -> None:
+    pytester.makeini(f"[pytest]\nqueryspy_fail_on = {kinds}\n")
+    pytester.makepyfile("""
+        import urllib3
+        import pytest
+        from sqlalchemy import ForeignKey, create_engine, select, update
+        from sqlalchemy.orm import (
+            DeclarativeBase, Mapped, Session, joinedload, mapped_column, relationship
+        )
+
+        class Base(DeclarativeBase):
+            id: Mapped[int] = mapped_column(primary_key=True)
+
+        class Shop(Base):
+            __tablename__ = "shop"
+            size: Mapped[int]
+            staff: Mapped[list["Staff"]] = relationship()
+            stock: Mapped[list["Stock"]] = relationship()
+
+        class Staff(Base):
+            __tablename__ = "staff"
+            shop_id: Mapped[int] = mapped_column(ForeignKey("shop.id"))
+
+        class Stock(Base):
+            __tablename__ = "stock"
+            shop_id: Mapped[int] = mapped_column(ForeignKey("shop.id"))
+
+        def work(engine):
+            with Session(engine) as session:
+                both = joinedload(Shop.staff), joinedload(Shop.stock)
+                session.scalars(select(Shop).options(*both)).unique().all()
+                for n in (1, 2):
+                    session.execute(update(Shop).where(Shop.id == n).values(size=n))
+                with pytest.raises(urllib3.exceptions.HTTPError):
+                    urllib3.PoolManager().request(
+                        "GET", "http://api.invalid", retries=False, timeout=0.2
+                    )
+
+        def test_all_three(queryspy):
+            engine = create_engine("sqlite://")
+            Base.metadata.create_all(engine)
+            work(engine)
+            engine.dispose()
+            print("found", sorted({finding.kind for finding in queryspy.findings()}))
+    """)
+    result = pytester.runpytest("-rP")
+    if error is None:
+        result.assert_outcomes(passed=1)
+        result.stdout.fnmatch_lines(["found []"])
+    else:
+        result.assert_outcomes(failed=1)
+        result.stdout.fnmatch_lines([f"*{error}*", f"found {sorted(kinds.split(','))}"])

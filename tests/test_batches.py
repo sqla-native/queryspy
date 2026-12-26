@@ -64,6 +64,7 @@ def _in(keys: Sequence[int]) -> Any:
 DELIBERATE = {
     "offset pages": [_page(10, n) for n in (0, 10, 20, 30)],
     "offset pages, last to first": [_page(10, n) for n in (30, 20, 10)],
+    "pages of two": [_page(2, n) for n in (0, 2, 4)],
     "pages by key": [_after(n) for n in (0, 10, 20, 24)],
     "pages by key, last to first": [
         select(User.id).where(User.id < n).order_by(User.id.desc()).limit(10) for n in (99, 89, 79)
@@ -77,6 +78,7 @@ DELIBERATE = {
     ],
     "chunks of one list": [_in(range(1, 51)), _in(range(51, 101)), _in(range(101, 121))],
     "chunks, the short one first": [_in(range(101, 121)), _in(range(1, 51)), _in(range(51, 101))],
+    "one chunk and the rest": [_in(range(1, 51)), _in(range(51, 61))],
     "chunks of composite keys": [
         select(User.id).where(tuple_(User.id, User.name).in_([(n, "x") for n in ids]))
         for ids in (range(1, 51), range(51, 101))
@@ -89,6 +91,10 @@ LOOPS = {
     ],
     "one row at a time": [_page(1, n) for n in (0, 1, 2)],
     "pages that overlap": [_page(10, n) for n in (0, 1, 2, 3)],
+    "pages that overlap, further in": [_page(10, n) for n in (20, 21, 22, 23)],
+    "pages that overlap after the first": [_page(10, n) for n in (0, 10, 11, 30)],
+    "the last page twice": [_page(10, n) for n in (0, 10, 10)],
+    "the last page twice, backwards": [_page(10, n) for n in (20, 10, 10)],
     "the same page again and again": [_page(10, 0)] * 3,
     "back and forth": [_page(10, n) for n in (0, 10, 0, 10)],
     "the neighbours of every row": [_after(n) for n in (1, 2, 3, 4)],

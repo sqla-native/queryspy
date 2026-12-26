@@ -32,7 +32,7 @@ import threading
 import time
 from collections import Counter
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 from weakref import WeakSet
@@ -40,8 +40,16 @@ from weakref import WeakSet
 from sqlalchemy import Connection, Engine, TextClause, event, inspect
 from sqlalchemy.orm import ORMExecuteState, Session
 
-from . import _clients
-from ._detect import DEFAULT_THRESHOLD, Finding, detect, detect_calls
+from . import _clients, _writes
+from ._cartesian import joined_side_by_side
+from ._detect import (
+    DEFAULT_THRESHOLD,
+    Finding,
+    detect,
+    detect_calls,
+    detect_cartesian,
+    detect_writes,
+)
 from ._frames import AppFrame, calling_frame, capture_app_frame, direct_caller
 from ._sql import render
 from ._transactions import OpenTransactions
@@ -51,7 +59,14 @@ if TYPE_CHECKING:
 
     from ._steps import TestSteps
 
-__all__ = ["CallRecord", "ExecutedStatement", "QueryRecord", "Recorder", "SlowStatement"]
+__all__ = [
+    "CallRecord",
+    "CartesianRecord",
+    "ExecutedStatement",
+    "QueryRecord",
+    "Recorder",
+    "SlowStatement",
+]
 
 _START_KEY = "_queryspy_started"
 
@@ -134,6 +149,9 @@ class QueryRecord:
     """The values passed next to the statement, if any. Compared by
     ``is_batched`` to tell paging from a loop, and never reported."""
 
+    savepoint: int | None = None
+    """Which savepoint a write ran in, if it ran in one."""
+
     @cached_property
     def sql(self) -> str:
         """The statement as a template, compiled on first use and then cached.
@@ -157,6 +175,16 @@ class CallRecord:
     frame: AppFrame | None
 
 
+@dataclass(frozen=True)
+class CartesianRecord:
+    """One query that joined two collections side by side."""
+
+    label: str
+    """The collections, as ``Customer.notes + Customer.orders``."""
+    sql: str
+    frame: AppFrame | None
+
+
 @dataclass
 class Recorder:
     """Collects statements for one recording window."""
@@ -175,11 +203,17 @@ class Recorder:
     within one step of it. ``None`` counts over the whole window."""
     external_calls: bool = False
     """Also watch the HTTP clients, for calls made while a transaction is open."""
+    write_loops: bool = False
+    """Also record writes, for a statement that writes one row at a time."""
+    cartesian_loads: bool = False
+    """Also record queries that join two collections side by side."""
     orm_records: list[QueryRecord] = field(default_factory=list)
     core_records: list[QueryRecord] = field(default_factory=list)
     """Reads the application sent straight to a ``Connection``: Core
     statements and ``text()`` that never passed through a ``Session``."""
     call_records: list[CallRecord] = field(default_factory=list)
+    write_records: list[QueryRecord] = field(default_factory=list)
+    cartesian_records: list[CartesianRecord] = field(default_factory=list)
     transactions: OpenTransactions = field(default_factory=OpenTransactions, repr=False)
     statements: list[ExecutedStatement] = field(default_factory=list)
     cursor_count: int = 0
@@ -197,12 +231,13 @@ class Recorder:
 
     def findings(self, *, threshold: int = DEFAULT_THRESHOLD) -> list[Finding]:
         """Every problem visible in what has been recorded so far, worst first."""
-        queries = detect(
-            [*self.orm_records, *self.core_records],
-            threshold=threshold,
-            by_step=self.steps is not None,
-        )
-        return [*queries, *detect_calls(self.call_records)]
+        by_step = self.steps is not None
+        return [
+            *detect([*self.orm_records, *self.core_records], threshold=threshold, by_step=by_step),
+            *detect_writes(self.write_records, threshold=threshold, by_step=by_step),
+            *detect_cartesian(self.cartesian_records),
+            *detect_calls(self.call_records),
+        ]
 
     def _observe(self, statement: str, elapsed_ms: float) -> None:
         self.db_duration_ms += elapsed_ms
@@ -407,7 +442,22 @@ def _orm_record(
     )
 
 
+_bulk_write: ContextVar[bool] = ContextVar("queryspy_bulk_write", default=False)
+"""Whether the ORM took an ``update()`` or ``delete()`` it has not sent yet."""
+
+
+def _is_part_of_a_bulk_write(state: ORMExecuteState) -> bool:
+    """Whether this is the ``SELECT`` that finds the objects a bulk ``update()``
+    or ``delete()`` will touch. The application asked for the write only, and
+    where the database has ``RETURNING`` the ``SELECT`` is not even sent."""
+    preparing = _bulk_write.get()
+    _bulk_write.set(bool(state.is_update or state.is_delete))
+    return preparing and bool(state.is_select)
+
+
 def _on_orm_execute(state: ORMExecuteState) -> None:
+    if _is_part_of_a_bulk_write(state):
+        return
     active = _active.get()
     if not active or not (state.is_select or _is_text_read(state.statement)):
         return
@@ -431,8 +481,11 @@ def _on_core_execute(
     params: Any,
     execution_options: Any,
 ) -> None:
+    _bulk_write.set(False)
     if _is_read(clauseelement):
         _on_direct_read(clauseelement, params)
+    else:
+        _on_write(conn, clauseelement, params, many=bool(multiparams))
 
 
 def _on_direct_read(statement: Any, parameters: Any) -> None:
@@ -453,6 +506,55 @@ def _on_direct_read(statement: Any, parameters: Any) -> None:
         recorder.core_records.append(record)
 
 
+def _on_write(conn: Connection, statement: Any, parameters: Any, *, many: bool) -> None:
+    """Record a write of one row, whether a flush, the session or a connection
+    sent it: whichever it was, the loop to fix is in the application."""
+    listeners = [rec for rec in _active.get() if rec.write_loops and rec.session_filter is None]
+    if not listeners or _ignore_depth.get() > 0 or not _writes.is_single_write(statement, many):
+        return
+    if _writes.is_repeated_in_flush(render(statement)):
+        return
+    frame = capture_app_frame()
+    if frame is None:
+        return
+    record = replace(
+        _plain_record(
+            statement,
+            frame if any(rec.capture_stacks for rec in listeners) else None,
+            _current_position(listeners),
+            parameters,
+        ),
+        savepoint=_writes.open_savepoint(conn),
+    )
+    for recorder in listeners:
+        recorder.write_records.append(record)
+
+
+def _on_compiled(compiled: Any, statement: str) -> None:
+    """Record a query that joins two collections side by side."""
+    # What was joined is known here, where the session that asked is not, so a
+    # recorder narrowed to one session cannot claim it.
+    listeners = [rec for rec in _active.get() if rec.cartesian_loads and rec.session_filter is None]
+    if not listeners or _ignore_depth.get() > 0:
+        return
+    label = joined_side_by_side(compiled)
+    if label is None:
+        return
+    frame = capture_app_frame() if any(rec.capture_stacks for rec in listeners) else None
+    record = CartesianRecord(label=label, sql=" ".join(statement.split()), frame=frame)
+    for recorder in listeners:
+        recorder.cartesian_records.append(record)
+
+
+def _on_driver_sql(conn: Connection, statement: str, parameters: Any, *, many: bool) -> None:
+    """``exec_driver_sql()``, the one way to run SQL that skips
+    ``before_execute``. Every other statement was compiled."""
+    if _TEXT_READ.match(statement):
+        _on_direct_read(statement, None)
+    else:
+        _on_write(conn, statement, parameters, many=many)
+
+
 def _on_cursor_execute(
     conn: Any,
     cursor: Any,
@@ -464,10 +566,11 @@ def _on_cursor_execute(
     active = _active.get()
     if not active:
         return
-    if getattr(context, "compiled", None) is None and _TEXT_READ.match(statement):
-        # ``exec_driver_sql()``, the one way to run SQL that skips
-        # ``before_execute``. Every other statement was compiled.
-        _on_direct_read(statement, None)
+    compiled = getattr(context, "compiled", None)
+    if compiled is None:
+        _on_driver_sql(conn, statement, parameters, many=executemany)
+    else:
+        _on_compiled(compiled, statement)
     keeping = [rec for rec in active if rec.keep_statements]
     if keeping:
         frame = capture_app_frame() if any(rec.capture_stacks for rec in keeping) else None
@@ -538,20 +641,28 @@ def _uninstall_calls() -> None:
     _clients.uninstall()
 
 
+_LISTENERS: tuple[tuple[Any, str, Any], ...] = (
+    (Session, "do_orm_execute", _on_orm_execute),
+    (Session, "before_flush", _writes.on_before_flush),
+    (Session, "after_flush", _on_flush),
+    (Session, "after_flush", _writes.on_flush_end),
+    (Session, "after_soft_rollback", _writes.on_flush_end),
+    (Engine, "savepoint", _writes.on_savepoint),
+    (Engine, "before_execute", _on_core_execute),
+    (Engine, "before_cursor_execute", _on_cursor_execute),
+    (Engine, "after_cursor_execute", _on_cursor_execute_done),
+)
+"""Every listener a window needs, whichever kinds it reports."""
+
+
 def _install() -> None:
-    event.listen(Session, "do_orm_execute", _on_orm_execute)
-    event.listen(Session, "after_flush", _on_flush)
-    event.listen(Engine, "before_execute", _on_core_execute)
-    event.listen(Engine, "before_cursor_execute", _on_cursor_execute)
-    event.listen(Engine, "after_cursor_execute", _on_cursor_execute_done)
+    for target, name, listener in _LISTENERS:
+        event.listen(target, name, listener)
 
 
 def _uninstall() -> None:
-    event.remove(Session, "do_orm_execute", _on_orm_execute)
-    event.remove(Session, "after_flush", _on_flush)
-    event.remove(Engine, "before_execute", _on_core_execute)
-    event.remove(Engine, "before_cursor_execute", _on_cursor_execute)
-    event.remove(Engine, "after_cursor_execute", _on_cursor_execute_done)
+    for target, name, listener in _LISTENERS:
+        event.remove(target, name, listener)
 
 
 def start(recorder: Recorder) -> None:
@@ -591,11 +702,7 @@ def stop(recorder: Recorder) -> None:
 def listeners_installed() -> bool:
     """Whether queryspy currently has listeners registered. Used by the tests."""
     return (
-        event.contains(Session, "do_orm_execute", _on_orm_execute)
-        or event.contains(Session, "after_flush", _on_flush)
-        or event.contains(Engine, "before_execute", _on_core_execute)
-        or event.contains(Engine, "before_cursor_execute", _on_cursor_execute)
-        or event.contains(Engine, "after_cursor_execute", _on_cursor_execute_done)
+        any(event.contains(*listener) for listener in _LISTENERS)
         or event.contains(Engine, "begin", _on_connection_begin)
         or event.contains(Session, "after_begin", _on_session_begin)
         or _clients.installed()

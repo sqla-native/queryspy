@@ -34,6 +34,15 @@ _RULES: dict[str, tuple[str, str]] = {
         "The same statement ran several times with different parameters. Fetch "
         "the rows in one statement instead.",
     ),
+    "write_loop": (
+        "Rows written one at a time",
+        "The same INSERT, UPDATE or DELETE ran once per row. Send the rows together instead.",
+    ),
+    "cartesian_load": (
+        "Two collections joined in one query",
+        "The query returns a row for every pair of their items, so its size is their "
+        "product. Load all but one of them with selectinload().",
+    ),
     "call_in_transaction": (
         "Outside call in an open transaction",
         "An HTTP request was sent between a query and its commit, so the transaction "

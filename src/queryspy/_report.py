@@ -25,6 +25,8 @@ _HEADLINES = {
     "lazy_load": "N+1 detected: {count} queries for {label} (lazy load)",
     "column_load": "N+1 detected: {count} column loads for {label}",
     "repeated_statement": "{count} identical queries",
+    "write_loop": "write loop: {count} single-row statements for {label}",
+    "cartesian_load": "cartesian load: {label} joined side by side in one query ({count}x)",
     "call_in_transaction": "outside call in an open transaction: {label} ({count}x)",
 }
 

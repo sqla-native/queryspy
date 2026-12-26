@@ -41,6 +41,8 @@ class MiddlewareCore:
         budget: int | None = None,
         capture_stacks: bool = True,
         external_calls: bool = False,
+        write_loops: bool = False,
+        cartesian_loads: bool = False,
         add_headers: bool = True,
         logger: logging.Logger | None = None,
         on_report: Callable[[RequestReport], None] | None = None,
@@ -52,6 +54,8 @@ class MiddlewareCore:
         self.budget = budget
         self.capture_stacks = capture_stacks
         self.external_calls = external_calls
+        self.write_loops = write_loops
+        self.cartesian_loads = cartesian_loads
         self.add_headers = add_headers
         self.logger = logger or _LOGGER
         self.on_report = on_report
@@ -60,6 +64,15 @@ class MiddlewareCore:
         # Bounded on purpose: an unbounded buffer in a long-running process is a
         # leak, and old requests stop being interesting quickly.
         self.history: deque[RequestReport] = deque(maxlen=history)
+
+    def recorder(self) -> Recorder:
+        """A recorder for one request."""
+        return Recorder(
+            capture_stacks=self.capture_stacks,
+            external_calls=self.external_calls,
+            write_loops=self.write_loops,
+            cartesian_loads=self.cartesian_loads,
+        )
 
     def wants_panel(self, path: str) -> bool:
         return self.panel and path == self.panel_path

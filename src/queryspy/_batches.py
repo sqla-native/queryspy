@@ -54,20 +54,20 @@ def _roles(statement: ClauseElement) -> dict[int, str]:
         id(getattr(statement, "_limit_clause", None)): "limit",
         id(getattr(statement, "_offset_clause", None)): "offset",
     }
+    node: Any
     for node in visitors.iterate(statement):
         operator = getattr(node, "operator", None)
         if operator in _RANGES:
-            roles[id(getattr(node, "left", None))] = "bounds"
-            roles[id(getattr(node, "right", None))] = "bounds"
+            roles[id(node.left)] = roles[id(node.right)] = "bounds"
         elif operator is operators.in_op:
-            roles[id(getattr(node, "right", None))] = "lists"
+            roles[id(node.right)] = "lists"
     return roles
 
 
 def _read(statement: Any, parameters: Any) -> _Values | None:
     """The values of one run, or ``None`` when they cannot be told apart:
     ``text()`` and driver-level SQL do not say what a parameter is for."""
-    if not getattr(statement, "is_select", False):
+    if not (getattr(statement, "is_select", False) or getattr(statement, "is_dml", False)):
         return None
     given = parameters if isinstance(parameters, Mapping) else {}
     roles = _roles(statement)

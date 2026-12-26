@@ -13,6 +13,9 @@ the stack that issues the query there.
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import text
+
+from queryspy import AppFrame, QueryRecord, detect, record
 
 from .test_plugin import BOILERPLATE
 
@@ -504,6 +507,13 @@ def compare_addresses(session):
     return list(left.addresses), list(right.addresses)
 
 
+def compare_with_text(session):
+    query = text("SELECT id FROM user WHERE name = :name")
+    left = session.execute(query, {"name": "u0"}).one()
+    right = session.execute(query, {"name": "u1"}).one()
+    return left, right
+
+
 def names(session, wanted):
     return [by_name(session, name) for name in wanted]
 
@@ -529,7 +539,7 @@ async def names_async(session, wanted):
 def test_two_calls_inside_the_application_are_two_places(project: pytest.Pytester) -> None:
     """The test makes one call. What that call does one after the other is no more
     a loop than what the test does, for a query and for a lazy load."""
-    project.makepyfile(service="from conftest import *" + POSITIONS)
+    project.makepyfile(service="from conftest import *\nfrom sqlalchemy import text" + POSITIONS)
     project.makepyfile("""
         import service
 
@@ -538,13 +548,40 @@ def test_two_calls_inside_the_application_are_two_places(project: pytest.Pyteste
 
         def test_two_lazy_loads(session):
             service.compare_addresses(session)
+
+        def test_two_text_queries(session):
+            service.compare_with_text(session)
     """)
-    assert outcomes(project) == {"passed": 2}
+    assert outcomes(project) == {"passed": 3}
+
+
+def test_the_place_that_repeats_most_is_the_one_reported() -> None:
+    """Whichever of them ran last."""
+    with record() as spy:
+        pass
+    places = ["often"] * 3 + ["seldom"] * 2
+    spy.orm_records.extend(
+        QueryRecord(
+            statement=text("SELECT id FROM user"),
+            is_lazy_load=False,
+            is_column_load=False,
+            entity=None,
+            path=None,
+            uselist=None,
+            frame=AppFrame("app.py", 1, place),
+            step=(place,),
+        )
+        for place in places
+    )
+    (finding,) = detect(spy.orm_records, by_step=True)
+    assert finding.count == 3
+    assert finding.frame is not None
+    assert finding.frame.function == "often"
 
 
 def test_a_loop_inside_the_application_is_one_place(project: pytest.Pytester) -> None:
     """A recursion too: each level is deeper on the stack, and does the same."""
-    project.makepyfile(service="from conftest import *" + POSITIONS)
+    project.makepyfile(service="from conftest import *\nfrom sqlalchemy import text" + POSITIONS)
     project.makepyfile("""
         import service
 
@@ -560,7 +597,7 @@ def test_a_loop_inside_the_application_is_one_place(project: pytest.Pytester) ->
 def test_places_are_found_through_an_async_session(project: pytest.Pytester) -> None:
     project.makeini("[pytest]\nasyncio_mode = auto\n")
     project.makepyfile(
-        service="from conftest import *" + POSITIONS,
+        service="from conftest import *\nfrom sqlalchemy import text" + POSITIONS,
         test_async="""
             import pytest_asyncio
             import service
