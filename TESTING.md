@@ -145,7 +145,7 @@ assertion would notice if the line changed. Mutation testing is the only layer
 that answers that.
 
 ```bash
-mutmut run --max-children 2 "src.queryspy._detect.*"
+mutmut run --max-children 2 "queryspy._detect.*"
 mutmut results
 mutmut show <mutant>
 ```

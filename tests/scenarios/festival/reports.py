@@ -20,7 +20,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session, aliased
 
-from .catalogue import found, missed, silent
+from .catalogue import found, missed, mistaken, silent
 from .market import Order, OrderLine, Product, Stall
 from .models import UPCOMING, Show, Ticket, Venue
 
@@ -290,6 +290,19 @@ def neighbour_after_each(session: Session) -> Any:
     after = select(Ticket).order_by(Ticket.id).limit(1)
     numbers = (3, 9, 4, 20, 11)
     return [session.scalars(after.where(Ticket.id > number)).first() for number in numbers]
+
+
+@missed("going through a text key in order looks like paging", repeated_statement="FROM show")
+def names_after_each(session: Session) -> Any:
+    after = select(Show.title).order_by(Show.title).limit(3)
+    titles = session.scalars(select(Show.title).order_by(Show.title)).all()
+    return [session.scalars(after.where(Show.title > title)).all() for title in titles]
+
+
+@mistaken("text() does not say which of its values is the offset")
+def pages_written_as_text(session: Session) -> Any:
+    page = text("SELECT code FROM ticket ORDER BY id LIMIT 10 OFFSET :start")
+    return [session.execute(page, {"start": start}).all() for start in (0, 10, 20)]
 
 
 # ----------------------------------------------------------------------- from the outside

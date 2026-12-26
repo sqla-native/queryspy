@@ -18,14 +18,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cannot tell, so the verdict is given at the end of a run of the whole suite, also under
   pytest-xdist and with a baseline.
 
-  SQLAlchemy has no event for reading an attribute, so this check replaces two parts of
-  it while it is on and puts them back afterwards. No other check does, and nothing is
-  replaced unless you name this one. The design notes say what exactly.
+- **`unused_column`: a large column that a query loads and no test reads**, such as the
+  text of every article in a list of titles. Only types that can hold a lot are looked at,
+  and only when one query brought at least two objects. The verdict is one for the whole
+  suite.
 
-  All three are off until you name them.
+  SQLAlchemy has no event for reading an attribute, so the last two checks replace two parts
+  of it while they are on and put them back afterwards. No other check does. The design notes
+  say what exactly.
+
+  All four are off until you name them.
 - `record()` and both middlewares take `kinds=`, with the same names as
   `queryspy_fail_on`.
-- `BlockingQueryError`, `MissingIndexError` and `UnusedEagerLoadError`.
+- `BlockingQueryError`, `MissingIndexError`, `UnusedEagerLoadError` and `UnusedColumnError`.
+- A page in the docs with every scenario that is checked, and the ones that do not work yet.
 - A pytest run says when queryspy cannot read something in the installed SQLAlchemy, and
   what that means for the findings. Each part of SQLAlchemy it uses without a documented
   promise now has a default, which can only make it report less.
@@ -37,8 +43,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is wrong. A loop in a helper in `conftest.py` or below a `tests` directory counts as
   the test's too. `queryspy_test_loops = true` brings the old behaviour back.
 
+- **Under pytest, the queries of threads that a test starts count**, for findings and for
+  budgets, so a test that sends queries from a thread pool may go over its budget. A thread
+  that was running before the test belongs to no test.
+- **`setUp()` and `asyncSetUp()` of a `unittest.TestCase` no longer count**, like fixtures.
+- Pages by several columns and a table read in ranges of its key are no longer reported as a
+  repeat, nor are the two looks SQLAlchemy takes at a one-to-one relationship when it gets a
+  new object.
+
 ### Fixed
 
+- The queries of a `unittest.IsolatedAsyncioTestCase` were never seen.
+- Objects read with `select(...).from_statement(text(...))` in a loop were missed.
 - On older SQLAlchemy 2.0 versions, the columns a subclass keeps in a table of its own
   were not reported when they were loaded one row at a time.
 

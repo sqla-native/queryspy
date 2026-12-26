@@ -89,22 +89,26 @@ def _roles(statement: ClauseElement) -> dict[int, str]:
     return roles
 
 
+def _sides(node: Any) -> list[tuple[int, Any, bool]]:
+    """What ``node`` compares its left side with, if it asks for a range: on which
+    side of the rows the value is, the value, and whether the range ends just past it."""
+    operator = getattr(node, "operator", None)
+    if operator is operators.between_op:
+        low, high = node.right.clauses
+        return [(-1, low, False), (1, high, True)]
+    if operator not in _RANGES:
+        return []
+    above = operator in (operators.gt, operators.ge)
+    return [(-1 if above else 1, node.right, operator in (operators.gt, operators.le))]
+
+
 def _ends(statement: ClauseElement, given: Mapping[str, Any]) -> Iterator[tuple[Any, int, Any]]:
     """Each end of a range that a query asks for: the column, on which side of its
     rows the end is, and the value, with the upper one just past the last row."""
     node: Any
     for node in visitors.iterate(statement):
-        operator = getattr(node, "operator", None)
-        if operator is operators.between_op:
-            low, high = map(_bind_of, node.right.clauses)
-            sides: tuple[tuple[int, Any, bool], ...] = ((-1, low, False), (1, high, True))
-        elif operator in _RANGES:
-            above = operator in (operators.gt, operators.ge)
-            past = operator in (operators.gt, operators.le)
-            sides = ((-1 if above else 1, _bind_of(node.right), past),)
-        else:
-            continue
-        for side, bind, past in sides:
+        for side, clause, past in _sides(node):
+            bind = _bind_of(clause)
             value = None if bind is None else _value(bind, given)
             yield node.left, side, value + 1 if past and isinstance(value, int) else value
 

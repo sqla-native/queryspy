@@ -2,7 +2,7 @@
 
 Three detectors find an N+1. They are applied in order of precision, and each
 **claims** the queries it explains, so the same round trips are never reported
-twice. Six more are [off until you name them](#turning-the-others-on).
+twice. Seven more are [off until you name them](#turning-the-others-on).
 
 | Detector | Signal | Catches |
 | --- | --- | --- |
@@ -14,6 +14,7 @@ twice. Six more are [off until you name them](#turning-the-others-on).
 | [`blocking_query`](#blocking_query) | A synchronous driver called in the thread of a running event loop | A sync `Session` inside an `async def` |
 | [`missing_index`](#missing_index) | The columns a query filters by, compared with the table's indexes | A lookup that reads the whole table |
 | [`unused_eager_load`](#unused_eager_load) | A relationship loaded by an option and never read | A `selectinload()` that nothing needs any more |
+| [`unused_column`](#unused_column) | A large column loaded and never read | An article's whole text, loaded for a list of titles |
 | [`call_in_transaction`](#call_in_transaction) | An HTTP client is called while a transaction is open | A payment, an email or an S3 upload between a query and its commit |
 
 The default threshold is **2**: two identical round trips is already the N+1
@@ -109,8 +110,11 @@ splitting a long list of ids. Neither is reported:
 
 - **pages**: the page size stays the same and only the `OFFSET`, or only the key
   each page starts after, moves in one direction by a page or more
+- **pages by several columns**: `(day, id) > (:day, :id)`, or the same written with `OR`
 - **chunks**: only one `IN` list changes, no value appears twice, and every list
   has the same length except a shorter one. The full ones hold 50 values or more
+- **ranges of a key**: `id >= 0 AND id < 1000`, then `id >= 1000 AND id < 2000`, each
+  starting where the last one ended
 
 `text()` and driver-level SQL do not say what a parameter is for, so pages written
 that way still count as a repeat. A loop that happens to walk a text key in order,
@@ -134,8 +138,8 @@ with record(kinds="write_loop,missing_index") as spy:
 ```
 
 `write_loops=True`, `cartesian_loads=True` and `external_calls=True` still work and
-name one kind each. All but `unused_eager_load` and `call_in_transaction` need a
-window that is not narrowed with `session=`.
+name one kind each. All but `unused_eager_load`, `unused_column` and
+`call_in_transaction` need a window that is not narrowed with `session=`.
 
 ## write_loop
 
@@ -245,7 +249,8 @@ see those questions; the query count and budgets do not.
 
 It stays quiet when any other filter of the query can use an index, and for:
 
-- `Boolean` and `Enum` columns, where an index rarely helps
+- `Boolean` and `Enum` columns, and the column that says which subclass a row is, where an
+  index rarely helps
 - an `OR`, a comparison with another column, `LIKE`, ranges and functions
 - a `LIMIT` over an indexed `ORDER BY`
 - views, and tables with an index on an expression
@@ -307,8 +312,40 @@ of them. These say nothing:
 Reading `obj.__dict__` directly is not seen. Two eager loads are missed: the ones
 chained below a `subqueryload()`, and the ones chained below a lazy load.
 
-SQLAlchemy has no event for reading an attribute, so this check
-[replaces two parts of it](design.md#the-one-patch) while it is on. No other check does.
+SQLAlchemy has no event for reading an attribute, so this check and `unused_column`
+[replace two parts of it](design.md#the-one-patch) while they are on. No other check does.
+
+## unused_column
+
+```python
+def headlines(session):
+    return [article.title for article in session.scalars(select(Article))]
+```
+
+Every query for `Article` brings the whole text of each article with it, and a list of
+titles needs none of them. On ten test rows nobody notices.
+
+```
+unused column: Article.body came with 50 objects and nothing read it
+  triggered from app/articles.py:14 in headlines()
+  SELECT article.id, article.title, article.body FROM article
+  fix: defer(Article.body) in the options of this query, or of the loader that brings
+  Article in
+```
+
+Only columns that can hold a lot are looked at: `Text`, `JSON`, `LargeBinary`, arrays,
+`HSTORE`, the long types of MySQL and vectors. A name or a number that nobody reads costs
+next to nothing and is never reported. Nor is a query that brings a single object.
+
+The verdict is one for [the whole suite](#one-verdict-for-the-whole-suite), like that of
+`unused_eager_load`: a column is reported when no test read it after this query. These count
+as a read of every column:
+
+- a class or a function that uses `vars()` or `__dict__`
+- Pydantic and SQLModel classes, and `composite()` attributes
+- a FastAPI endpoint that returns the objects without a response model
+
+A column below an eager load that is itself unread is left to `unused_eager_load`.
 
 ## call_in_transaction
 
@@ -432,11 +469,25 @@ This applies to the gate and to the `queryspy` fixture. A `record()` or
 `no_n_plus_one()` block counts over the whole block, because you chose what goes
 inside it.
 
+## Which queries belong to a test
+
+Those between the start and the end of the test function, wherever they run:
+
+- **threads** that start while the test runs count, a `ThreadPoolExecutor` for one, and
+  `ignore()` reaches them too. A thread that was already running, started by an earlier test
+  or by the framework, belongs to no test. Outside pytest, `record()` covers its own thread
+  and the tasks it starts
+- **set-up** does not count: fixtures, and `setUp()` and `asyncSetUp()` of a
+  `unittest.TestCase`
+
+This holds for findings and for query budgets alike.
+
 ## What it will not flag
 
 A tool that flags correct code gets uninstalled the same day, so the
-false-positive suite is a release gate weighted equally with detection. None of
-these produce a finding:
+false-positive suite is a release gate weighted equally with detection. The
+[scenarios page](scenarios.md) lists how much is checked, and what is known not to work.
+None of these produce a finding:
 
 - a single query
 - `selectinload` — two queries **by design**, more for thousands of parents
@@ -451,7 +502,8 @@ these produce a finding:
 - a probe repeated: `SELECT 1`, `SELECT now()`, a lock or session check
 - the same call made twice, one after the other, in a test or in the code it calls
 - a loop written in a test
-- pages of a result, and a long list of ids split into chunks
+- pages of a result, and a long list or range of ids split into chunks
+- the two looks SQLAlchemy takes at a one-to-one relationship when it gets a new object
 - `refresh()` right after the flush that wrote the object
 - the `SELECT` the ORM runs by itself before a bulk `update()` or `delete()`
 

@@ -71,8 +71,12 @@ Meanwhile FastAPI plus async SQLAlchemy became the default modern Python
 backend, with effectively no tooling of its own.
 
 SQLAlchemy 2.0 added the `do_orm_execute` event and an `ORMExecuteState` that
-exposes lazy-load attribution as public API. queryspy is built entirely on
-that — no patching, no private imports.
+exposes lazy-load attribution as public API. queryspy is built on that. Two checks
+that are off by default need more, and the [design notes](design.md#the-one-patch) say
+what they replace, and for how long.
+
+[More than 300 scenarios](scenarios.md) are checked on every change, and the ones that
+do not work yet are listed next to the others.
 
 !!! info "Not a profiler"
 

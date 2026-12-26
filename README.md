@@ -68,7 +68,7 @@ Queries there are still counted — only detection is suppressed.
 ## What it catches
 
 Three detectors find an N+1. They are applied in order of precision, and each
-claims the queries it explains, so nothing is reported twice. Six more are off
+claims the queries it explains, so nothing is reported twice. Seven more are off
 until you name them in `queryspy_fail_on`.
 
 | Detector | Catches |
@@ -81,7 +81,12 @@ until you name them in `queryspy_fail_on`.
 | [`blocking_query`](https://sqla-native.github.io/queryspy/detectors/#blocking_query) | A synchronous query inside an `async def`, which stops every other request of the process until it is answered |
 | [`missing_index`](https://sqla-native.github.io/queryspy/detectors/#missing_index) | A lookup by columns that no index starts with, so the database reads the whole table |
 | [`unused_eager_load`](https://sqla-native.github.io/queryspy/detectors/#unused_eager_load) | A relationship that a query loads and no test ever reads |
+| [`unused_column`](https://sqla-native.github.io/queryspy/detectors/#unused_column) | A large column, such as the text of every article in a list, that no test ever reads |
 | [`call_in_transaction`](https://sqla-native.github.io/queryspy/detectors/#call_in_transaction) | A `requests`, `urllib3`, `httpx` or `aiohttp` call between a query and its commit, which keeps the connection and any row locks until the other side answers |
+
+[More than 300 scenarios](https://sqla-native.github.io/queryspy/scenarios/) are checked on
+every change: mistakes that must be reported, and correct code that must not be. The page
+also lists what is known not to work.
 
 The third matters more than it looks. A loop of `await session.get(User, uid)`
 is not an ORM lazy load at all — no relationship-load hook will ever fire for
@@ -243,9 +248,9 @@ has no async support, and works by monkeypatching ORM internals — which is why
 it stopped working rather than being ported.
 
 SQLAlchemy 2.0 added `do_orm_execute` and an `ORMExecuteState` that exposes
-lazy-load attribution as public API. `queryspy` is built on that. One check needs
+lazy-load attribution as public API. `queryspy` is built on that. Two checks need
 more, because SQLAlchemy has no event for reading an attribute: while
-`unused_eager_load` is on, and only then, queryspy
+`unused_eager_load` or `unused_column` is on, and only then, queryspy
 [replaces two parts of SQLAlchemy](https://sqla-native.github.io/queryspy/design/#the-one-patch)
 and puts them back afterwards.
 

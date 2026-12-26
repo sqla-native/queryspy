@@ -350,3 +350,13 @@ def test_a_run_says_what_could_not_be_read(project: pytest.Pytester, workers: li
         ]
     )
     assert (project.path / "known.json").read_text() == before
+
+
+def test_the_note_at_the_end_of_a_run(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lost = _internals.Part("Select._one", "one kind is not reported")
+    monkeypatch.setattr("queryspy.pytest_plugin.lost_parts", lambda: [lost])
+    pytester.makepyfile("def test_it():\n    pass\n")
+    result = pytester.runpytest("-p", "no:asyncio", "--queryspy-strict")
+    result.stdout.fnmatch_lines(["  - Select._one: one kind is not reported"])

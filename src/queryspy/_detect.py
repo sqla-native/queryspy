@@ -182,14 +182,14 @@ def _collect(
 
     findings: list[Finding] = []
     for label, steps in grouped.items():
-        repeated = []
-        for step, indices in steps.items():
-            if len(indices) < threshold or asked_for(step):
-                continue
-            if is_deliberate([records[i] for i in indices]):
-                claimed.update(indices)
-            else:
-                repeated.append(indices)
+        groups = [
+            indices
+            for step, indices in steps.items()
+            if len(indices) >= threshold and not asked_for(step)
+        ]
+        excused = [group for group in groups if is_deliberate([records[i] for i in group])]
+        claimed.update(*excused)
+        repeated = [group for group in groups if group not in excused]
         if not repeated:
             continue
         findings.append(_build(kind, label, [records[i] for i in max(repeated, key=len)]))

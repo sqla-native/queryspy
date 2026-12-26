@@ -10,24 +10,31 @@ Where a claim came from running code, the result is quoted.
 This is not stylistic. `nplusone` worked by patching ORM internals, and that is why it
 stopped working rather than being ported to SQLAlchemy 2.0. queryspy uses
 `do_orm_execute` and `before_cursor_execute`, both documented and stable, and every
-kind of finding but one is built on events alone.
+kind of finding but two is built on events alone.
 
 ## The one patch
 
-`unused_eager_load` has to know that nobody read a relationship. SQLAlchemy has no event
-for that. Measured:
+`unused_eager_load` has to know that nobody read a relationship, and `unused_column` that
+nobody read a column. SQLAlchemy has no event for that. Measured:
 
 - `AttributeEvents` has hooks for changes, such as `append`, `remove` and `set`, and
   none for a read
 - `InstanceState.unloaded` is empty after an eager load, by definition
 - reading an attribute does not alter `state.dict`
 
-So while a window asks for this kind, and only then, two things are replaced:
+So while a window asks for one of these kinds, and only then, two things are replaced:
 
 - the descriptor of a relationship that a query eager-loaded. `Customer.orders` is an
   `InstrumentedAttribute` object, and its class is switched to a subclass that notes the
-  read and then calls the original. Columns and every other relationship keep theirs
+  read and then calls the original. The same is done for a column that can be large.
+  Every other relationship and column keeps its own
 - `InstanceState.attrs`, through which `inspect(obj)` reads without the descriptor
+
+And one in FastAPI, if the application uses it: `vars` in `fastapi.encoders`, which is how an
+endpoint without a response model reads whole objects.
+
+Loading an object costs about 2 µs more with both kinds on. Reading a watched attribute
+takes 205 ns instead of 51, and no other attribute changes.
 
 A patch like this can break when SQLAlchemy changes, so the damage is bounded:
 

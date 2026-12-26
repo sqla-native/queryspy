@@ -42,7 +42,7 @@ Returned by every context manager.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `kind` | `str` | `lazy_load`, `column_load`, `repeated_statement`, `write_loop`, `cartesian_load`, `blocking_query`, `missing_index`, `unused_eager_load` or `call_in_transaction` |
+| `kind` | `str` | `lazy_load`, `column_load`, `repeated_statement`, `write_loop`, `cartesian_load`, `blocking_query`, `missing_index`, `unused_eager_load`, `unused_column` or `call_in_transaction` |
 | `label` | `str` | `User.addresses`, an entity name, the SQL, `UPDATE orders`, `Author.articles + Author.links` or `POST api.example.com` |
 | `count` | `int` | Round trips, or calls, this finding aggregates |
 | `sql` | `str` | The statement template; for a call, the last statement before it |
@@ -75,6 +75,7 @@ AssertionError
     ├── MissingIndexError
     ├── NPlusOneError
     ├── QueryCountError
+    ├── UnusedColumnError
     └── UnusedEagerLoadError
 ```
 

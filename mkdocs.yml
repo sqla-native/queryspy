@@ -37,6 +37,7 @@ nav:
   - Home: index.md
   - Getting started: getting-started.md
   - What it catches: detectors.md
+  - What is checked: scenarios.md
   - Guides:
       - pytest: pytest.md
       - Baselines: baseline.md

@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import unittest
+
 import pytest
+
+from queryspy import Recorder, record
+from queryspy._unittest import has_a_context_of_its_own, leave_out_the_set_up
+from queryspy._windows import adopting_threads, windows
 
 LOOPS = """
 import contextlib
@@ -136,3 +142,51 @@ def test_a_pytest_class_keeps_its_set_up_out_too(pytester: pytest.Pytester) -> N
         "class TestPlain:\n    def setup_method(self):\n        loop(9)\n\n"
         "    def test_it(self):\n        loop(1)\n",
     ).assert_outcomes(passed=1)
+
+
+Seen = dict[str, tuple[Recorder, ...]]
+
+
+class _Plain(unittest.TestCase):
+    seen: Seen
+
+    def setUp(self) -> None:
+        self.seen = {"setUp": windows()}
+        self.addCleanup(lambda: self.seen.update(cleanup=windows()))
+
+    def tearDown(self) -> None:
+        self.seen["tearDown"] = windows()
+
+    def test_it(self) -> None:
+        self.seen["test"] = windows()
+
+
+class _Async(unittest.IsolatedAsyncioTestCase):
+    seen: Seen
+
+    async def asyncSetUp(self) -> None:
+        self.seen = {"asyncSetUp": windows()}
+
+    async def asyncTearDown(self) -> None:
+        self.seen["asyncTearDown"] = windows()
+
+    async def test_it(self) -> None:
+        self.seen["test"] = windows()
+
+
+@pytest.mark.parametrize("kind", [_Plain, _Async])
+def test_only_the_test_method_is_seen(kind: type[_Plain | _Async]) -> None:
+    case = kind("test_it")
+    leave_out_the_set_up(case)
+    with record() as window:
+        with adopting_threads(window, and_this_one=has_a_context_of_its_own(case)):
+            assert case.run(unittest.TestResult()) is not None
+        assert windows() == (window,)
+    assert case.seen.pop("test") == (window,)
+    assert len(case.seen) >= 2
+    assert set(case.seen.values()) == {()}
+
+
+def test_what_is_no_test_case_is_left_alone() -> None:
+    leave_out_the_set_up(None)
+    assert not has_a_context_of_its_own(None)
