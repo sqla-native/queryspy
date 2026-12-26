@@ -604,10 +604,15 @@ def _on_unindexed_filter(conn: Connection, compiled: Any, statement: str) -> Non
         _add_event(listeners, MISSING_INDEX, label, statement)
 
 
+def _steps_of(listeners: list[Recorder]) -> TestSteps | None:
+    """The test being followed, if any of the windows follows one."""
+    return next((rec.steps for rec in listeners if rec.steps is not None), None)
+
+
 def _asked_by_the_test(listeners: list[Recorder]) -> bool:
     """Whether no code of the application sent the statement being executed: a
     check the test makes, or a library at work on its own."""
-    steps = next((rec.steps for rec in listeners if rec.steps is not None), None)
+    steps = _steps_of(listeners)
     codes = application_codes()
     return not codes or (steps is not None and steps.is_test_code(codes[0]))
 
@@ -631,7 +636,7 @@ def _on_blocking_query(conn: Connection, statement: str) -> None:
     listeners = [rec for rec in _active.get() if rec._wants(BLOCKING_QUERY)]
     if not listeners or _ignore_depth.get() > 0 or conn.dialect.is_async:
         return
-    steps = next((rec.steps for rec in listeners if rec.steps is not None), None)
+    steps = _steps_of(listeners)
     function = blocked_function(None if steps is None else steps.is_test_code)
     if function is None:
         return
@@ -731,14 +736,26 @@ def _on_external_call(method: str, host: str) -> None:
         recorder._call(f"{method} {host}", frame)
 
 
-def _claim_eager_loads(session: Session) -> tuple[AppFrame | None, list[list[_eager.EagerLoad]]]:
+def _on_eager_query(state: ORMExecuteState) -> None:
+    """Follow the eager loads of a query that the application sends."""
+    if not state.is_select or state.is_relationship_load or _ignore_depth.get() > 0:
+        return
     listeners = [
-        rec for rec in _active.get() if UNUSED_EAGER_LOAD in rec.kinds and rec._accepts(session)
+        rec
+        for rec in _active.get()
+        if UNUSED_EAGER_LOAD in rec.kinds and rec._accepts(state.session)
     ]
-    if not listeners or _ignore_depth.get() > 0 or _asked_by_the_test(listeners):
-        return None, []
-    frame = capture_app_frame() if any(rec.capture_stacks for rec in listeners) else None
-    return frame, [recorder.eager_loads for recorder in listeners]
+    if not listeners:
+        return
+    # A suite often has a session of its own, which passes on what it is given.
+    # The query is still the application's, and so is its place.
+    steps = _steps_of(listeners)
+    frame = capture_app_frame(None if steps is None else steps.is_test_code)
+    if frame is None:
+        return
+    wants_stacks = any(recorder.capture_stacks for recorder in listeners)
+    wanted_by = [recorder.eager_loads for recorder in listeners]
+    _eager.follow(state, _eager.Asked(frame if wants_stacks else None, wanted_by))
 
 
 def _install_calls() -> None:
@@ -791,7 +808,8 @@ def start(recorder: Recorder) -> None:
             _clients.install(_on_external_call)
         if UNUSED_EAGER_LOAD in recorder.kinds:
             if _eager_depth == 0:
-                _eager.install(_claim_eager_loads)
+                event.listen(Session, "do_orm_execute", _on_eager_query)
+                _eager.install()
             _eager_depth += 1
     _active.set((*_active.get(), recorder))
 
@@ -815,6 +833,7 @@ def stop(recorder: Recorder) -> None:
         if UNUSED_EAGER_LOAD in recorder.kinds:
             _eager_depth -= 1
             if _eager_depth == 0:
+                event.remove(Session, "do_orm_execute", _on_eager_query)
                 _eager.uninstall()
 
 

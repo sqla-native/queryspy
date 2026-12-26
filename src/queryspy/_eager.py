@@ -26,18 +26,18 @@ from __future__ import annotations
 
 import inspect
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 from weakref import WeakKeyDictionary, WeakSet
 
 from sqlalchemy import event
-from sqlalchemy.orm import InstanceState, InstrumentedAttribute, Mapper, Session
+from sqlalchemy.orm import InstanceState, InstrumentedAttribute, Mapper, ORMExecuteState, Session
 from sqlalchemy.orm.attributes import instance_state
 
 from ._frames import AppFrame
 
-__all__ = ["EagerLoad", "EagerUse", "install", "installed", "uninstall", "uses"]
+__all__ = ["Asked", "EagerLoad", "EagerUse", "follow", "install", "installed", "uninstall", "uses"]
 
 _EAGER = frozenset({"selectin", "joined", "subquery", "immediate"})
 _NOTE = "_queryspy_eager_loads"
@@ -47,12 +47,6 @@ _loads: WeakKeyDictionary[InstanceState[Any], dict[str, list[EagerLoad]]] = Weak
 
 _switched: list[Any] = []
 """The descriptors to switch back."""
-
-Claim = Callable[[Session], tuple[AppFrame | None, list[list["EagerLoad"]]]]
-
-_claim: Claim | None = None
-"""Says, for a query of this session, where in the application it was made and
-which lists its eager loads go to. No list means that nobody wants them."""
 
 
 @dataclass(eq=False)
@@ -73,6 +67,17 @@ class EagerLoad:
 
     def found_something(self) -> bool:
         return self.found or any(state.dict.get(self.key) for state in self.parents)
+
+
+@dataclass(frozen=True, eq=False)
+class Asked:
+    """What is known of a query when it is sent. Its objects are only made when its
+    rows are fetched, and another function may do that."""
+
+    frame: AppFrame | None
+    """Where the application sent it."""
+    wanted_by: list[list[EagerLoad]]
+    """The lists its eager loads go to."""
 
 
 @dataclass(frozen=True)
@@ -150,14 +155,19 @@ def _path_of(context: Any) -> list[Any]:
     return _relationships(tuple(getattr(context.compile_state, "current_path", None) or ()))
 
 
+def follow(state: ORMExecuteState, asked: Asked) -> None:
+    """Follow what this query loads eagerly, once its rows are fetched."""
+    state.update_execution_options(**{_NOTE: asked})
+
+
 def _begin(context: Any) -> dict[Any, EagerLoad]:
     """The eager loads of the query that ``context`` runs, by relationship."""
     if context.refresh_state is not None:
         # An object reloaded on its own, with the options it was first loaded with.
         # Nobody wrote them where the reload happens.
         return {}
-    frame, collections = (None, []) if _claim is None else _claim(context.session)
-    if not collections:
+    asked: Asked | None = context.execution_options.get(_NOTE)
+    if asked is None:
         return {}
     above = [_label(relationship) for relationship in _path_of(context)]
     loads: dict[Any, EagerLoad] = {}
@@ -171,9 +181,9 @@ def _begin(context: Any) -> dict[Any, EagerLoad]:
                 key=relationship.key,
                 within=(*above, *map(_label, outer)),
                 statement=context.query,
-                frame=frame,
+                frame=asked.frame,
             )
-    for collection in collections:
+    for collection in asked.wanted_by:
         collection.extend(loads.values())
     return loads
 
@@ -277,10 +287,8 @@ _LISTENERS: tuple[tuple[Any, str, Any, dict[str, Any]], ...] = (
 )
 
 
-def install(claim: Claim) -> None:
+def install() -> None:
     """Start following what queries load eagerly and what is read of it."""
-    global _claim
-    _claim = claim
     for target, name, listener, options in _LISTENERS:
         event.listen(target, name, listener, **options)
     InstanceState.attrs = property(_watched_attrs)  # type: ignore[assignment,method-assign]
@@ -288,8 +296,6 @@ def install(claim: Claim) -> None:
 
 def uninstall() -> None:
     """Leave SQLAlchemy the way it was found."""
-    global _claim
-    _claim = None
     for target, name, listener, _ in _LISTENERS:
         event.remove(target, name, listener)
     InstanceState.attrs = _attrs  # type: ignore[method-assign]

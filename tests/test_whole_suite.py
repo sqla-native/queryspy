@@ -189,3 +189,39 @@ def test_workers_that_left_a_test_out(project: pytest.Pytester) -> None:
 def test_nothing_deselected() -> None:
     """A plugin may say so with an empty list."""
     pytest_deselected([])
+
+
+def test_a_session_of_the_suite_is_seen_through(project: pytest.Pytester) -> None:
+    """One test reads it through a stand-in for the session, another calls the
+    same function directly and counts. It is one place, and it is read."""
+    stand_in = """
+class Passing:
+    def __init__(self, session):
+        self.session = session
+
+    def scalars(self, statement):
+        self.result = self.session.scalars(statement)
+        return self
+
+    def all(self):
+        return list(self.result)
+
+
+def test_through_a_stand_in(session):
+    assert load(Passing(session))[0].addresses
+"""
+    _suite(project, tests__test_a=COUNTS, tests__test_b=stand_in)
+    result = _run(project, "-o", "pythonpath=.")
+    result.assert_outcomes(passed=2)
+    assert result.ret == pytest.ExitCode.OK
+
+
+def test_what_the_tests_load_themselves_is_theirs(project: pytest.Pytester) -> None:
+    own = """
+def test_own(session):
+    from shop import User, select, selectinload
+
+    assert session.scalars(select(User).options(selectinload(User.addresses))).all()
+"""
+    _suite(project, tests__test_a=own)
+    assert _run(project, "-o", "pythonpath=.").ret == pytest.ExitCode.OK

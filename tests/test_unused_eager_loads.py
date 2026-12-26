@@ -181,11 +181,39 @@ def test_a_delete_reads_what_it_cascades_to(engine: Engine, cascade: bool) -> No
 @pytest.mark.parametrize("inner", ["selectinload", "joinedload"])
 def test_only_the_topmost_link_of_a_chain_is_named(engine: Engine, outer: Any, inner: str) -> None:
     chain = getattr(outer(Customer.orders), inner)(Order.lines)
+    # The query of a ``subqueryload()`` does not say which one it belongs to.
+    last_link = [] if outer is subqueryload else ["Order.lines"]
     assert _labels(engine, lambda s: _customers(s, chain)) == ["Customer.orders"]
-    assert _labels(engine, lambda s: [c.orders for c in _customers(s, chain)]) == ["Order.lines"]
+    assert _labels(engine, lambda s: [c.orders for c in _customers(s, chain)]) == last_link
     assert (
         _labels(engine, lambda s: [o.lines for c in _customers(s, chain) for o in c.orders]) == []
     )
+
+
+def test_the_place_is_where_the_query_was_sent(engine: Engine) -> None:
+    """Its rows are fetched, and its objects made, wherever they are asked for."""
+
+    def send(session: Session) -> Any:
+        return session.scalars(select(Customer).options(selectinload(Customer.orders)))
+
+    def fetch(rows: Any) -> int:
+        return len(rows.all())
+
+    with record(kinds="unused_eager_load") as spy, Session(engine) as session:
+        assert fetch(send(session)) == 3
+    (finding,) = _unused(spy)
+    assert finding.frame is not None
+    assert finding.frame.function == "send"
+
+
+def test_what_the_mapping_of_a_lazy_load_asks_for(engine: Engine) -> None:
+    """The option is written in the query, and the load happens somewhere else."""
+
+    def work(session: Session) -> None:
+        chain = lazyload(Customer.orders).selectinload(Order.lines)
+        assert [customer.orders for customer in _customers(session, chain)]
+
+    assert _labels(engine, work) == []
 
 
 def test_two_relationships_are_judged_apart(engine: Engine) -> None:
@@ -354,6 +382,22 @@ def test_it_is_off_until_named_and_follows_the_other_switches(engine: Engine) ->
             session.scalars(select(Order).options(selectinload(Order.lines))).all()
     assert _unused(plain) == _unused(theirs) == []
     assert [finding.label for finding in _unused(mine)] == ["Customer.orders"]
+
+
+def test_a_query_that_no_application_sent(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A library at work on its own, for example."""
+    monkeypatch.setattr("queryspy._recorder.capture_app_frame", lambda skip=None: None)
+    assert _labels(engine, _load) == []
+
+
+def test_a_window_for_another_session_alone(engine: Engine) -> None:
+    with (
+        Session(engine) as session,
+        Session(engine) as other,
+        record(kinds="unused_eager_load", session=other) as spy,
+    ):
+        _load(session)
+    assert _unused(spy) == []
 
 
 def test_without_stacks(engine: Engine) -> None:

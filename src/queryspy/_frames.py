@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 import sys
 import sysconfig
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import chain
 from types import CodeType, FrameType
@@ -122,14 +122,17 @@ def _function_name(frame: FrameType) -> str:
     return name
 
 
-def _walk(frame: FrameType | None) -> AppFrame | None:
-    """Return the first non-library frame at or above ``frame``."""
+def _walk(
+    frame: FrameType | None, skip: Callable[[CodeType], bool] | None = None
+) -> AppFrame | None:
+    """Return the first non-library frame at or above ``frame`` that ``skip`` does
+    not turn down."""
     depth = 0
     while frame is not None and depth < _MAX_DEPTH:
-        filename = frame.f_code.co_filename
-        if not _is_library_cached(filename):
+        code = frame.f_code
+        if not _is_library_cached(code.co_filename) and not (skip and skip(code)):
             return AppFrame(
-                filename=filename,
+                filename=code.co_filename,
                 lineno=frame.f_lineno,
                 function=_function_name(frame),
             )
@@ -157,15 +160,16 @@ def _greenlet_frames() -> Iterator[FrameType | None]:
         current = getattr(current, "parent", None)
 
 
-def capture_app_frame() -> AppFrame | None:
-    """Return the nearest stack frame belonging to the caller's own code.
+def capture_app_frame(skip: Callable[[CodeType], bool] | None = None) -> AppFrame | None:
+    """Return the nearest stack frame belonging to the caller's own code, leaving
+    out the functions that ``skip`` names.
 
     The live stack comes first; the greenlet chain is the async fallback.
     Returns ``None`` when no such frame exists anywhere - for example when a
     query is issued directly from library code.
     """
     for frame in chain((sys._getframe(1),), _greenlet_frames()):
-        found = _walk(frame)
+        found = _walk(frame, skip)
         if found is not None:
             return found
     return None
