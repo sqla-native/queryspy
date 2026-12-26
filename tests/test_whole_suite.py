@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from queryspy._suite import is_whole_suite
 from queryspy.pytest_plugin import pytest_deselected
 
 from .test_plugin import BOILERPLATE, make_shop
@@ -77,6 +80,34 @@ def test_each_place_is_judged_on_its_own(project: pytest.Pytester) -> None:
     assert result.ret == pytest.ExitCode.TESTS_FAILED
     result.stdout.fnmatch_lines(["  triggered from *shop.py:* in load_for_one()"])
     result.stdout.no_fnmatch_line("*in load()")
+
+
+def test_without_stacks_a_relationship_is_one_place(project: pytest.Pytester) -> None:
+    _suite(project, test_a=COUNTS, test_b=COUNTS.replace("load(", "load_for_one("))
+    result = _run(project, "-o", "queryspy_capture_stacks=false")
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    result.stdout.fnmatch_lines(["unused eager load: nothing read User.addresses (2x)"])
+    result.stdout.no_fnmatch_line("*triggered from*")
+
+
+def _asks_for_everything(tmp_path: Path, started_in: str, argument: str) -> bool:
+    config = SimpleNamespace(
+        invocation_params=SimpleNamespace(dir=tmp_path / started_in),
+        rootpath=tmp_path,
+        args=[argument],
+        getini=lambda name: ["tests"],
+    )
+    return is_whole_suite(config, deselected=False)  # type: ignore[arg-type]
+
+
+def test_paths_start_where_pytest_did(tmp_path: Path) -> None:
+    """An argument is relative to the folder of the command, and ``testpaths`` to
+    that of the configuration. Neither has to be the working directory."""
+    assert _asks_for_everything(tmp_path, ".", "tests")
+    assert _asks_for_everything(tmp_path, "docs", "../tests")
+    assert _asks_for_everything(tmp_path, "tests", ".")
+    assert not _asks_for_everything(tmp_path, "docs", "tests")
+    assert not _asks_for_everything(tmp_path, "tests", "unit")
 
 
 @pytest.mark.parametrize(

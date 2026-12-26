@@ -210,3 +210,13 @@ def test_what_the_report_says(pytester: pytest.Pytester) -> None:
             "thread: await asyncio.to_thread(...)",
         ]
     )
+
+
+def test_a_coroutine_that_no_asyncio_loop_runs(shared: Engine) -> None:
+    """Another library may drive it, and what that one does is not known here."""
+    with record(kinds="blocking_query") as spy:
+        coroutine = _in_the_loop(shared)
+        with pytest.raises(StopIteration):
+            coroutine.send(None)
+    assert spy.query_count == 1
+    assert spy.findings() == []
