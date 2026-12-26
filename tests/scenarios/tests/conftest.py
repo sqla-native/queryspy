@@ -4,14 +4,17 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 
 import pytest
-from festival.models import Base, everything
-from sqlalchemy import create_engine
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from festival.database import async_database, blocking_engine, database
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
 
-from queryspy import ignore
 from queryspy._kinds import KINDS
+
+
+@pytest.fixture(scope="session", autouse=True)
+def filled() -> None:
+    """Before the first test, so that none of them is the one that fills it."""
+    blocking_engine()
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -22,28 +25,11 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 @pytest.fixture
 def session() -> Iterator[Session]:
-    engine = create_engine(
-        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
-    )
-    with ignore():
-        Base.metadata.create_all(engine)
-        with Session(engine) as filler:
-            filler.add_all(everything())
-            filler.commit()
-    with Session(engine) as session:
+    with database() as engine, Session(engine) as session:
         yield session
-    engine.dispose()
 
 
 @asynccontextmanager
 async def async_session() -> AsyncIterator[AsyncSession]:
-    engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
-    with ignore():
-        async with engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        async with AsyncSession(engine) as filler:
-            filler.add_all(everything())
-            await filler.commit()
-    async with AsyncSession(engine) as session:
+    async with async_database() as engine, AsyncSession(engine) as session:
         yield session
-    await engine.dispose()

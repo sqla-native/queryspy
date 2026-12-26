@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakSet
 
 from sqlalchemy import Connection, Engine, TextClause, event, inspect
-from sqlalchemy.orm import ORMExecuteState, Session
+from sqlalchemy.orm import FromStatement, ORMExecuteState, Session
 
 from . import _clients, _loads, _writes
 from ._blocking import blocked_function
@@ -164,6 +164,9 @@ class QueryRecord:
     parameters: Any = field(default=None, repr=False)
     """The values passed next to the statement, if any. Compared by
     ``is_batched`` to tell paging from a loop, and never reported."""
+
+    parent: Any = field(default=None, repr=False)
+    """Which object a lazy load is for, by its identity in the database."""
 
     savepoint: int | None = None
     """Which savepoint a write ran in, if it ran in one."""
@@ -347,6 +350,8 @@ def _describe_path(state: ORMExecuteState) -> tuple[str | None, bool | None]:
 
 
 def _is_text_read(statement: Any) -> bool:
+    if isinstance(statement, FromStatement):
+        statement = statement.element
     return isinstance(statement, TextClause) and _TEXT_READ.match(statement.text) is not None
 
 
@@ -448,6 +453,7 @@ def _orm_record(
         step=step,
         is_eager_load=bool(state.is_relationship_load) and not is_lazy_load,
         parameters=state.parameters,
+        parent=state.lazy_loaded_from.identity_key if is_lazy_load else None,  # type: ignore[union-attr]
     )
 
 

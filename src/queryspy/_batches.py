@@ -4,7 +4,8 @@ Reading a table page by page, or a long list of keys in chunks, runs one
 statement over and over on purpose. Its text is the same as that of a loop over
 items. What differs is how the values change from one run to the next: a loop
 over items changes a value the statement compares for equality, while a walk
-moves only its cursor, and a chunked load only the members of one ``IN`` list.
+moves only its cursor, and a chunked load only the members of one ``IN`` list or the
+ends of one range of keys.
 
 The values are read here, compared with each other and dropped. They are never
 stored on a finding, and never reach a report or a baseline.
@@ -12,11 +13,12 @@ stored on a finding, and never reach a report or a baseline.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Any
 
+from sqlalchemy import Column
 from sqlalchemy.sql import operators, visitors
 from sqlalchemy.sql.elements import BindParameter, ClauseElement
 
@@ -33,6 +35,14 @@ an ``IN`` list too, and a loop over customers sends one per customer."""
 
 
 @dataclass(frozen=True)
+class _Range:
+    column: Any
+    low: Any
+    high: Any
+    """The first value that is no longer in it."""
+
+
+@dataclass(frozen=True)
 class _Values:
     """The values one run of a statement was given, by the part they play."""
 
@@ -41,6 +51,10 @@ class _Values:
     plain: list[Any] = field(default_factory=list)
     bounds: list[Any] = field(default_factory=list)
     lists: list[Any] = field(default_factory=list)
+    range: _Range | None = None
+    after_a_row: bool = False
+    """Whether the bounds are one position in an order of several columns:
+    ``(a, b) > (5, 7)``, or the same written with ``OR``."""
 
 
 def _value(bind: Any, parameters: Mapping[str, Any]) -> Any:
@@ -58,13 +72,49 @@ def _roles(statement: ClauseElement) -> dict[int, str]:
         id(offset_of(statement)): "offset",
     }
     node: Any
-    for node in visitors.iterate(statement):
+    nodes = list(visitors.iterate(statement))
+    cursors: set[Any] = set()
+    for node in nodes:
         operator = getattr(node, "operator", None)
-        if operator in _RANGES:
-            roles[id(node.left)] = roles[id(node.right)] = "bounds"
+        if operator in _RANGES or operator is operators.between_op:
+            parts = [*visitors.iterate(node.left), *visitors.iterate(node.right)]
+            roles.update((id(part), "bounds") for part in parts)
+            cursors.update(part for part in parts if isinstance(part, Column))
         elif operator is operators.in_op:
             roles[id(node.right)] = "lists"
+    for node in nodes:
+        # ``a > 5 OR (a = 5 AND b > 7)``: the next page by two columns, spelled out.
+        if getattr(node, "operator", None) is operators.eq and node.left in cursors:
+            roles[id(node.right)] = "bounds"
     return roles
+
+
+def _ends(statement: ClauseElement, given: Mapping[str, Any]) -> Iterator[tuple[Any, int, Any]]:
+    """Each end of a range that a query asks for: the column, on which side of its
+    rows the end is, and the value, with the upper one just past the last row."""
+    node: Any
+    for node in visitors.iterate(statement):
+        operator = getattr(node, "operator", None)
+        if operator is operators.between_op:
+            low, high = map(_bind_of, node.right.clauses)
+            sides: tuple[tuple[int, Any, bool], ...] = ((-1, low, False), (1, high, True))
+        elif operator in _RANGES:
+            above = operator in (operators.gt, operators.ge)
+            past = operator in (operators.gt, operators.le)
+            sides = ((-1 if above else 1, _bind_of(node.right), past),)
+        else:
+            continue
+        for side, bind, past in sides:
+            value = None if bind is None else _value(bind, given)
+            yield node.left, side, value + 1 if past and isinstance(value, int) else value
+
+
+def _range_of(ends: list[tuple[Any, int, Any]]) -> _Range | None:
+    """The one range of a column that a query is limited to on both sides."""
+    if len(ends) != 2 or {side for _, side, _ in ends} != {-1, 1}:
+        return None
+    (column, _, low), (other, _, high) = sorted(ends, key=lambda end: end[1])
+    return _Range(column, low, high) if column is other else None
 
 
 def _read(statement: Any, parameters: Any) -> _Values | None:
@@ -85,7 +135,9 @@ def _read(statement: Any, parameters: Any) -> _Values | None:
             many[role].append(_value(bind, given))
         else:
             single[role] = _value(bind, given)
-    return _Values(**single, **many)
+    ends = list(_ends(statement, given))
+    after_a_row = len(many["bounds"]) > len(ends)
+    return _Values(**single, **many, range=_range_of(ends), after_a_row=after_a_row)
 
 
 def _all_equal(values: Iterable[Any]) -> bool:
@@ -118,7 +170,34 @@ def _is_walk(runs: list[_Values]) -> bool:
         return _all_equal(run.bounds for run in runs) and _is_cursor(cursor, size)
     moving = [bound for bound in zip(*(run.bounds for run in runs), strict=True)]
     moving = [bound for bound in moving if not _all_equal(bound)]
-    return len(moving) == 1 and _is_cursor(moving[0], size)
+    if len(moving) == 1:
+        return _is_cursor(moving[0], size)
+    # Two limits that move without being one position ask for the first few of
+    # each month, say.
+    return bool(moving) and runs[0].after_a_row and _moves_on(moving)
+
+
+def _moves_on(moving: Sequence[Sequence[Any]]) -> bool:
+    """Whether several values together are the last row of the page before: the one
+    sorted by first moves one way or stays, and no page comes twice."""
+    first = moving[0]
+    one_way = all(a <= b for a, b in pairwise(first)) or all(a >= b for a, b in pairwise(first))
+    return one_way and all(a != b for a, b in pairwise(zip(*moving, strict=True)))
+
+
+def _is_split_by_key(runs: list[_Values]) -> bool:
+    """A table read from its first key to its last, a range of them at a time."""
+    ranges = [run.range for run in runs if run.range is not None]
+    if len(ranges) < len(runs) or not _all_equal((r.limit, r.offset, r.lists) for r in runs):
+        return False
+    if not getattr(ranges[0].column, "primary_key", False):
+        return False
+    sizes = [part.high - part.low for part in ranges]
+    return (
+        sizes[0] > 1
+        and _all_equal(sizes[:-1])
+        and all(before.high == after.low for before, after in pairwise(ranges))
+    )
 
 
 def _is_cursor(cursor: Sequence[Any], size: int) -> bool:
@@ -170,7 +249,7 @@ def is_batched(runs: Iterable[tuple[Any, Any]]) -> bool:
         if _may_be_pages(runs[0][0]):
             return True
         known = _same_but_for_the_cursor(runs)
-        return bool(known) and (_is_walk(known) or _is_chunked(known))
+        return bool(known) and (_is_walk(known) or _is_chunked(known) or _is_split_by_key(known))
     except Exception:
         # The values are of the application's own types, and comparing them can
         # raise anything: two arrays have no truth value, a date and a number no

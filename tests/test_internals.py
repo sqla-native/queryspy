@@ -10,14 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 import sqlalchemy
 from sqlalchemy import create_engine, delete, event, insert, literal, select, text, update
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import (
     InstanceState,
     InstrumentedAttribute,
@@ -30,7 +29,7 @@ from sqlalchemy.orm import (
 )
 from sqlalchemy.pool import StaticPool
 
-from queryspy import Recorder, _internals, _reads, ignore, record
+from queryspy import Recorder, _internals, _reads, record
 from queryspy._internals import (
     PARTS,
     UNKNOWN,
@@ -51,15 +50,12 @@ from queryspy._internals import (
 from queryspy._kinds import KINDS
 
 from .conftest import Address, Base, User
-from .scenarios.festival import correct, mistakes
 from .scenarios.festival.catalogue import SCENARIOS
-from .scenarios.festival.database import blocking_engine
+from .scenarios.festival.database import async_database, blocking_engine, database
+from .scenarios.festival.market import market
 from .scenarios.festival.models import Base as Festival
 from .scenarios.festival.models import everything
 from .test_plugin import make_shop
-
-assert correct
-assert mistakes
 
 # ------------------------------------------------------------- what the parts mean
 
@@ -149,7 +145,7 @@ def test_which_object_a_query_around_this_one_refreshes() -> None:
         if any(relationship.lazy == "selectin" for relationship in mapper.relationships)
     }
     with Session(engine) as session:
-        session.add_all(everything())
+        session.add_all([*everything(), *market()])
         session.commit()
         one = session.scalars(select(mapper)).first()
         event.listen(session, "do_orm_execute", lambda state: states.append(refreshed_by(state)))
@@ -248,52 +244,23 @@ WAYS_TO_LOSE_ONE = {
 }
 
 
-@pytest.fixture(scope="module")
-def filled() -> Iterator[sqlite3.Connection]:
-    engine = create_engine("sqlite://", poolclass=StaticPool)
-    Festival.metadata.create_all(engine)
-    with Session(engine) as session:
-        session.add_all(everything())
-        session.commit()
-    connection = engine.raw_connection()
-    yield connection.driver_connection  # type: ignore[misc]
-    connection.close()
-    engine.dispose()
-    blocking_engine().dispose()
-    blocking_engine.cache_clear()
-
-
-def _run_sync(work: Any, filled: sqlite3.Connection) -> Recorder:
-    engine = create_engine(
-        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
-    )
-    raw = engine.raw_connection()
-    filled.backup(raw.driver_connection)  # type: ignore[arg-type]
-    raw.close()
-    with record(kinds=KINDS) as spy, Session(engine) as session:
+def _run_sync(work: Any) -> Recorder:
+    with database() as engine, record(kinds=KINDS) as spy, Session(engine) as session:
         work(session)
-    engine.dispose()
     return spy
 
 
 async def _run_async(work: Any) -> Recorder:
-    engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
-    async with engine.begin() as connection:
-        await connection.run_sync(Festival.metadata.create_all)
-    async with AsyncSession(engine) as filler:
-        filler.add_all(everything())
-        await filler.commit()
-    with record(kinds=KINDS) as spy:
-        async with AsyncSession(engine) as session:
-            await work(session)
-    await engine.dispose()
+    async with async_database() as engine:
+        with record(kinds=KINDS) as spy:
+            async with AsyncSession(engine) as session:
+                await work(session)
     return spy
 
 
-def _said(filled: sqlite3.Connection) -> dict[str, set[tuple[str, str]]]:
+def _said() -> dict[str, set[tuple[str, str]]]:
     """What queryspy reports about every function of the application."""
-    with ignore():
-        blocking_engine()
+    blocking_engine()
     said = {}
     for name, scenario in SCENARIOS.items():
         if name == "read_through_inspect" and not hasattr(InstanceState, "attrs"):
@@ -301,14 +268,14 @@ def _said(filled: sqlite3.Connection) -> dict[str, set[tuple[str, str]]]:
         if inspect.iscoroutinefunction(scenario.work):
             spy = asyncio.run(_run_async(scenario.work))
         else:
-            spy = _run_sync(scenario.work, filled)
+            spy = _run_sync(scenario.work)
         said[name] = {(finding.kind, finding.label) for finding in spy.findings()}
     return said
 
 
 @pytest.fixture(scope="module")
-def with_every_part(filled: sqlite3.Connection) -> dict[str, set[tuple[str, str]]]:
-    said = _said(filled)
+def with_every_part() -> dict[str, set[tuple[str, str]]]:
+    said = _said()
     assert {kind for findings in said.values() for kind, _ in findings} >= {*KINDS} - {
         "call_in_transaction"
     }
@@ -323,14 +290,13 @@ def test_there_is_a_way_to_lose_each_part() -> None:
 @pytest.mark.parametrize("lose", WAYS_TO_LOSE_ONE.values(), ids=WAYS_TO_LOSE_ONE)
 def test_without_one_part_less_is_said_and_never_more(
     lose: Callable[[pytest.MonkeyPatch], None],
-    filled: sqlite3.Connection,
     with_every_part: dict[str, set[tuple[str, str]]],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setattr(_internals, "_lost", {})
     lose(monkeypatch)
-    said = _said(filled)
+    said = _said()
     invented = {name: said[name] - with_every_part[name] for name in said}
     assert not any(invented.values()), {name: more for name, more in invented.items() if more}
     (part,) = lost_parts()

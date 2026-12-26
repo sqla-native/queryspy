@@ -18,12 +18,9 @@ from xml.etree import ElementTree
 
 import pytest
 
-from .scenarios.festival import correct, mistakes
 from .scenarios.festival.catalogue import SCENARIOS
 
 PROJECT = Path(__file__).parent / "scenarios"
-assert correct
-assert mistakes
 
 # One run of the project serves them all, also under ``-n --dist loadgroup``.
 pytestmark = pytest.mark.xdist_group("scenarios")
@@ -50,6 +47,7 @@ class Session:
             capture_output=True,
             text=True,
             check=False,
+            timeout=120,
         )
         assert done.returncode == pytest.ExitCode.TESTS_FAILED, done.stdout + done.stderr
         self.failures: dict[str, str | None] = {}

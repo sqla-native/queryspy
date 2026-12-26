@@ -408,3 +408,12 @@ def test_a_narrowed_window_leaves_driver_sql_out(engine: Engine, narrowed: str) 
             for n in (1, 2, 3):
                 connection.exec_driver_sql("SELECT name FROM user WHERE id = ?", (n,)).all()
     assert spy.findings() == []
+
+
+def test_objects_from_text_in_a_loop(session: Session) -> None:
+    whole = select(User).from_statement(text("SELECT * FROM user WHERE id = :i"))
+    with record() as spy:
+        for user_id in (1, 2, 3):
+            session.scalars(whole, {"i": user_id}).all()
+    [finding] = spy.findings()
+    assert (finding.kind, finding.count) == ("repeated_statement", 3)

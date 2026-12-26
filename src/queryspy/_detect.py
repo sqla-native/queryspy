@@ -182,13 +182,14 @@ def _collect(
 
     findings: list[Finding] = []
     for label, steps in grouped.items():
-        repeated = [
-            indices
-            for step, indices in steps.items()
-            if len(indices) >= threshold
-            and not asked_for(step)
-            and not is_deliberate([records[i] for i in indices])
-        ]
+        repeated = []
+        for step, indices in steps.items():
+            if len(indices) < threshold or asked_for(step):
+                continue
+            if is_deliberate([records[i] for i in indices]):
+                claimed.update(indices)
+            else:
+                repeated.append(indices)
         if not repeated:
             continue
         findings.append(_build(kind, label, [records[i] for i in max(repeated, key=len)]))
@@ -206,6 +207,14 @@ def _column_key(record: QueryRecord) -> str | None:
     if not record.is_column_load:
         return None
     return record.entity or record.sql
+
+
+def _once_for_one_parent(group: list[QueryRecord]) -> bool:
+    """Whether SQLAlchemy looked twice at one relationship of one object. It does
+    when a new object is tied to its only counterpart: once for the one it takes
+    the place of, and once more when that is flushed."""
+    parents = [record.parent for record in group]
+    return len(parents) == 2 and None is not parents[0] == parents[1]
 
 
 def _pages_or_chunks(group: list[QueryRecord]) -> bool:
@@ -238,7 +247,15 @@ def detect(
     everything = list(range(len(records)))
 
     findings = _collect(
-        records, everything, "lazy_load", _lazy_key, threshold, claimed, by_step, asked_for
+        records,
+        everything,
+        "lazy_load",
+        _lazy_key,
+        threshold,
+        claimed,
+        by_step,
+        asked_for,
+        _once_for_one_parent,
     )
     findings += _collect(
         records, everything, "column_load", _column_key, threshold, claimed, by_step, asked_for
