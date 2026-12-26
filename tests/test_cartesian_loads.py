@@ -19,7 +19,7 @@ from sqlalchemy.orm import (
     selectinload,
 )
 
-from queryspy import CartesianRecord, ignore, record, render_finding
+from queryspy import CartesianRecord, Finding, ignore, record, render_finding
 from queryspy._cartesian import joined_side_by_side
 
 
@@ -184,7 +184,13 @@ def test_the_report_says_what_to_change(db: Session) -> None:
         "cartesian load: Author.books + Author.links joined side by side in one query (1x)"
     )
     assert "fix: load Author.links with selectinload() instead of joinedload()" in text
-    assert "\n" not in finding.sql
+    assert finding.sql.startswith("SELECT author.id")
+    assert " FROM author LEFT OUTER JOIN " in finding.sql
+
+
+def test_every_collection_but_the_first_is_named_in_the_fix() -> None:
+    finding = Finding("cartesian_load", "A.x + A.y + A.z", 1, "SELECT 1", None)
+    assert "fix: load A.y and A.z with selectinload()" in render_finding(finding)
 
 
 def test_off_unless_asked_for(db: Session) -> None:

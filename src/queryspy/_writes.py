@@ -9,7 +9,7 @@ until nothing is left.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from contextvars import ContextVar
 from itertools import count
 from typing import TYPE_CHECKING, Any
@@ -110,7 +110,7 @@ def _values(record: QueryRecord) -> tuple[Any, ...]:
         for node in visitors.iterate(statement)
         if isinstance(node, BindParameter)
     ]
-    return (record.sql, dict(given) if isinstance(given, Mapping) else given, bound)
+    return (record.sql, given, bound)
 
 
 def _in_savepoints_of_their_own(group: Sequence[QueryRecord]) -> bool:

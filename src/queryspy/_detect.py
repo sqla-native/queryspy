@@ -248,9 +248,7 @@ def detect(
     return findings
 
 
-def detect_writes(
-    records: list[QueryRecord], *, threshold: int = DEFAULT_THRESHOLD, by_step: bool = False
-) -> list[Finding]:
+def detect_writes(records: list[QueryRecord], *, threshold: int, by_step: bool) -> list[Finding]:
     """One finding per statement that wrote its rows one at a time."""
     findings = _collect(
         records,

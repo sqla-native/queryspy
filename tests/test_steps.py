@@ -555,6 +555,33 @@ def test_two_calls_inside_the_application_are_two_places(project: pytest.Pyteste
     assert outcomes(project) == {"passed": 3}
 
 
+def test_writes_in_two_places_are_not_a_loop(project: pytest.Pytester) -> None:
+    project.makeini("[pytest]\nqueryspy_fail_on = write_loop\n")
+    project.makepyfile("""
+        from conftest import User
+        from sqlalchemy import update
+
+        def rename(session, name):
+            session.execute(update(User).where(User.name == name).values(name=name + "!"))
+
+        def rename_both(session):
+            rename(session, "u0")
+            rename(session, "u1")
+
+        def rename_all(session):
+            for name in ("u0", "u1"):
+                rename(session, name)
+
+        def test_two_places(session):
+            rename_both(session)
+
+        def test_a_loop(session):
+            rename_all(session)
+    """)
+    counts = project.runpytest().parseoutcomes()
+    assert (counts["passed"], counts["failed"]) == (1, 1)
+
+
 def test_the_place_that_repeats_most_is_the_one_reported() -> None:
     """Whichever of them ran last."""
     with record() as spy:
@@ -573,6 +600,8 @@ def test_the_place_that_repeats_most_is_the_one_reported() -> None:
         )
         for place in places
     )
+    (everything,) = detect(spy.orm_records)
+    assert everything.count == 5
     (finding,) = detect(spy.orm_records, by_step=True)
     assert finding.count == 3
     assert finding.frame is not None

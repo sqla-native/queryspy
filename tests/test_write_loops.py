@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from sqlalchemy import Engine, delete, insert, literal, select, text, update
+from sqlalchemy import DDL, Engine, delete, insert, literal, select, text, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from queryspy import Recorder, ignore, record
 
-from .conftest import Address, Team, User
+from .conftest import Address, Member, Team, User
 
 Work = Callable[[Session], None]
 
@@ -175,6 +175,11 @@ def _skip_the_bad_ones(session: Session) -> None:
             continue
 
 
+def _schema_changes(session: Session) -> None:
+    for _ in range(3):
+        session.execute(DDL("CREATE INDEX IF NOT EXISTS by_name ON user (name)"))
+
+
 def _writes_to_different_tables(session: Session) -> None:
     session.execute(update(User).values(name="x"))
     session.execute(update(Address).values(email="x"))
@@ -195,6 +200,7 @@ DELIBERATE = [
     _purge,
     _purge_with_text,
     _skip_the_bad_ones,
+    _schema_changes,
     _writes_to_different_tables,
     _ignored,
 ]
@@ -217,6 +223,18 @@ def test_a_flush_that_failed_does_not_hide_the_loop_after_it(session: Session) -
 
     found = _run(session, work)
     assert ("write_loop", "INSERT user", 4) in found
+
+
+def test_a_flush_counts_once_for_every_statement_it_sends(session: Session) -> None:
+    def work(session: Session) -> None:
+        for n in range(3):
+            session.add(Team(name=f"new{n}", members=[Member(handle="m")]))
+            session.flush()
+
+    assert _run(session, work) == [
+        ("write_loop", "INSERT team", 3),
+        ("write_loop", "INSERT member", 3),
+    ]
 
 
 def test_writes_are_recorded_only_when_asked_for(session: Session) -> None:

@@ -691,3 +691,41 @@ def test_each_kind_that_is_off_by_default_fails_once_named(
     else:
         result.assert_outcomes(failed=1)
         result.stdout.fnmatch_lines([f"*{error}*", f"found {sorted(kinds.split(','))}"])
+
+
+def test_a_marker_that_says_nothing_of_the_budget_keeps_it(pytester: pytest.Pytester) -> None:
+    pytester.makeconftest(BOILERPLATE)
+    pytester.makeini("[pytest]\nqueryspy_budget = 1\n")
+    pytester.makepyfile("""
+        import pytest
+        from sqlalchemy import text
+
+        @pytest.mark.queryspy(threshold=5)
+        def test_two(session):
+            session.execute(text("SELECT 1"))
+            session.execute(text("SELECT 2"))
+    """)
+    result = pytester.runpytest()
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*expected at most 1 queries, got 2*"])
+
+
+def test_a_kind_the_session_named_is_recorded_in_a_test_that_names_another(
+    pytester: pytest.Pytester,
+) -> None:
+    """The report covers the whole suite, whichever test is let off."""
+    pytester.makeconftest(BOILERPLATE)
+    pytester.makeini("[pytest]\nqueryspy_fail_on = write_loop\n")
+    pytester.makepyfile("""
+        import pytest
+        from conftest import User
+        from sqlalchemy import update
+
+        @pytest.mark.queryspy(fail_on="cartesian_load")
+        def test_writes(session):
+            for n in (1, 2):
+                session.execute(update(User).where(User.id == n).values(name="x"))
+    """)
+    pytester.runpytest("--queryspy-report=out.json").assert_outcomes(passed=1)
+    report = json.loads((pytester.path / "out.json").read_text())
+    assert [finding["kind"] for finding in report["findings"]] == ["write_loop"]
