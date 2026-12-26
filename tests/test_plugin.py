@@ -468,6 +468,14 @@ def test_stale_baseline_entries_are_reported(project: pytest.Pytester) -> None:
     result.stdout.fnmatch_lines(["*--queryspy-baseline-prune to remove them*"])
 
 
+def test_several_stale_baseline_entries(project: pytest.Pytester) -> None:
+    write(project, "def test_it(session):\n    n_plus_one(session)\n    one_by_one(session)\n")
+    run(project, "--queryspy-baseline=qs.json", "--queryspy-baseline-update")
+    write(project, "def test_it(session):\n    eager(session)\n")
+    result = run(project, "--queryspy-baseline=qs.json", "--queryspy-strict")
+    result.stdout.fnmatch_lines(["queryspy: 2 baseline entries no longer occur:"])
+
+
 def _entries_in(project: pytest.Pytester, name: str = "qs.json") -> list[dict[str, str]]:
     entries: list[dict[str, str]] = json.loads((project.path / name).read_text())["entries"]
     return entries

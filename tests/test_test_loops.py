@@ -68,6 +68,8 @@ ASKED_FOR_IN_A_LOOP = [
     "{name: find(session, name) for name in ('u0', 'u1')}",
     "names_left = ['u0', 'u1']\nwhile names_left: find(session, names_left.pop())",
     "for user in session.scalars(select(User)).all(): assert user.addresses",
+    "from sqlalchemy.orm import defer\n"
+    "for user in session.scalars(select(User).options(defer(User.name))).all(): assert user.name",
     "for name in ('u0', 'u1'): serve(session, name)",
     "for name in ('u0', 'u1'): two_reads(session, name)",
     "for name in each(('u0', 'u1')): find(session, name)",
@@ -79,6 +81,26 @@ ASKED_FOR_IN_A_LOOP = [
 def test_a_loop_of_the_test_is_not_reported(project: pytest.Pytester, body: str) -> None:
     _test(project, body)
     assert outcomes(project) == {"passed": 1}
+
+
+def test_only_a_repeat_is_looked_into(
+    project: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Working out where a loop is costs more than recording a query does."""
+    looked_into = []
+    decide = TestSteps.is_asked_for_in_a_loop
+
+    def spy(self: TestSteps, step: Step | None) -> bool:
+        looked_into.append(step)
+        return decide(self, step)
+
+    monkeypatch.setattr(TestSteps, "is_asked_for_in_a_loop", spy)
+    _test(project, "find(session, 'u0')\nfind(session, 'u1')\nrename(session, 'u0')")
+    assert outcomes(project) == {"passed": 1}
+    assert looked_into == []
+    _test(project, "for name in ('u0', 'u1', 'u2'): find(session, name)")
+    assert outcomes(project) == {"passed": 1}
+    assert len(set(looked_into)) == 1
 
 
 @pytest.mark.parametrize("body", ASKED_FOR_IN_A_LOOP)

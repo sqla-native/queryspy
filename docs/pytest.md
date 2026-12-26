@@ -115,7 +115,7 @@ in the job that runs every test.
 
     When it is active, recording adds about 20 microseconds to a query, whatever
     the database takes to answer it. A suite of 300 short tests on SQLite, where
-    queries are almost free, took 7 to 10% longer. `scripts/benchmark.py` measures
+    queries are almost free, took about 10% longer. `scripts/benchmark.py` measures
     the cost per query and is committed, so the number stays checkable.
     About an eighth of it is stack capture; `queryspy_capture_stacks = false` keeps
     the counts and drops the source lines.

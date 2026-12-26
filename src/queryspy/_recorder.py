@@ -255,27 +255,22 @@ class Recorder:
     def findings(self, *, threshold: int = DEFAULT_THRESHOLD) -> list[Finding]:
         """Every problem visible in what has been recorded so far, worst first."""
         by_step = self.steps is not None
-        reads = self._of_the_application([*self.orm_records, *self.core_records])
-        writes = self._of_the_application(self.write_records)
+        reads = [*self.orm_records, *self.core_records]
+        asked = self._asked_for_in_a_loop
         return [
-            *detect(reads, threshold=threshold, by_step=by_step),
-            *detect_writes(writes, threshold=threshold, by_step=by_step),
+            *detect(reads, threshold=threshold, by_step=by_step, asked_for=asked),
+            *detect_writes(
+                self.write_records, threshold=threshold, by_step=by_step, asked_for=asked
+            ),
             *detect_cartesian(self.cartesian_records),
             *detect_events(self.event_records),
             *detect_unused(self.eager_loads),
             *detect_calls(self.call_records),
         ]
 
-    def _of_the_application(self, records: list[QueryRecord]) -> list[QueryRecord]:
-        """``records`` without the ones a loop of the test asked for."""
+    def _asked_for_in_a_loop(self, step: Step | None) -> bool:
         steps = self.steps
-        if steps is None or self.test_loops:
-            return records
-        asked_for: dict[Step | None, bool] = {}
-        for record in records:
-            if record.step not in asked_for:
-                asked_for[record.step] = steps.is_asked_for_in_a_loop(record.step)
-        return [record for record in records if not asked_for[record.step]]
+        return steps is not None and not self.test_loops and steps.is_asked_for_in_a_loop(step)
 
     def _wants(self, kind: str) -> bool:
         """Whether to record a kind that is known without its session, and that a

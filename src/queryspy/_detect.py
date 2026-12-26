@@ -143,6 +143,14 @@ def _build(kind: str, label: str, group: list[QueryRecord]) -> Finding:
     )
 
 
+AskedFor = Callable[[Any], bool]
+"""Whether a step is one the test comes back to by a loop of its own."""
+
+
+def _never(step: Any) -> bool:
+    return False
+
+
 def _collect(
     records: list[QueryRecord],
     candidates: list[int],
@@ -151,6 +159,7 @@ def _collect(
     threshold: int,
     claimed: set[int],
     by_step: bool,
+    asked_for: AskedFor,
     is_deliberate: Callable[[list[QueryRecord]], bool] = lambda group: False,
 ) -> list[Finding]:
     """Group ``candidates`` (indices into ``records``) and emit findings.
@@ -160,7 +169,8 @@ def _collect(
 
     With ``by_step`` a group is counted within each step of the test, and one
     that repeats in several steps is still one finding, described by the step
-    where it repeats most. A group that ``is_deliberate`` is not reported.
+    where it repeats most. Two groups that repeat are not reported: one from a
+    step the test has ``asked_for`` in a loop, and one that ``is_deliberate``.
     """
     grouped: dict[str, dict[Any, list[int]]] = defaultdict(lambda: defaultdict(list))
     for index in candidates:
@@ -172,8 +182,10 @@ def _collect(
     for label, steps in grouped.items():
         repeated = [
             indices
-            for indices in steps.values()
-            if len(indices) >= threshold and not is_deliberate([records[i] for i in indices])
+            for step, indices in steps.items()
+            if len(indices) >= threshold
+            and not asked_for(step)
+            and not is_deliberate([records[i] for i in indices])
         ]
         if not repeated:
             continue
@@ -206,7 +218,11 @@ def _statement_key(record: QueryRecord) -> str | None:
 
 
 def detect(
-    records: list[QueryRecord], *, threshold: int = DEFAULT_THRESHOLD, by_step: bool = False
+    records: list[QueryRecord],
+    *,
+    threshold: int = DEFAULT_THRESHOLD,
+    by_step: bool = False,
+    asked_for: AskedFor = _never,
 ) -> list[Finding]:
     """Return every problem visible in one recording window, worst first.
 
@@ -219,9 +235,11 @@ def detect(
     claimed: set[int] = set()
     everything = list(range(len(records)))
 
-    findings = _collect(records, everything, "lazy_load", _lazy_key, threshold, claimed, by_step)
+    findings = _collect(
+        records, everything, "lazy_load", _lazy_key, threshold, claimed, by_step, asked_for
+    )
     findings += _collect(
-        records, everything, "column_load", _column_key, threshold, claimed, by_step
+        records, everything, "column_load", _column_key, threshold, claimed, by_step, asked_for
     )
 
     remaining = [i for i in everything if i not in claimed]
@@ -233,6 +251,7 @@ def detect(
         threshold,
         claimed,
         by_step,
+        asked_for,
         _pages_or_chunks,
     )
 
@@ -240,7 +259,13 @@ def detect(
     return findings
 
 
-def detect_writes(records: list[QueryRecord], *, threshold: int, by_step: bool) -> list[Finding]:
+def detect_writes(
+    records: list[QueryRecord],
+    *,
+    threshold: int,
+    by_step: bool,
+    asked_for: AskedFor = _never,
+) -> list[Finding]:
     """One finding per statement that wrote its rows one at a time."""
     findings = _collect(
         records,
@@ -250,6 +275,7 @@ def detect_writes(records: list[QueryRecord], *, threshold: int, by_step: bool) 
         threshold,
         set(),
         by_step,
+        asked_for,
         writes_on_purpose,
     )
     return [replace(finding, label=describe(finding.sql)) for finding in findings]

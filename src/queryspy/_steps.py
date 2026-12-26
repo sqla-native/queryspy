@@ -37,6 +37,7 @@ import inspect
 import sys
 import threading
 from collections.abc import Callable, Iterator
+from functools import cached_property
 from itertools import chain
 from types import CodeType, FrameType
 from typing import Any, NamedTuple
@@ -108,12 +109,16 @@ class TestSteps:
 
     def __init__(self, code: CodeType, is_test_file: Callable[[str], bool]) -> None:
         self._code = code
-        self._own = frozenset(_written_in(code))
         self._waits = bool(code.co_flags & inspect.CO_COROUTINE)
         self._is_test_file = is_test_file
         self._thread = threading.get_ident()
         self._frame: FrameType | None = None
         self._run = 0
+
+    @cached_property
+    def _own(self) -> frozenset[CodeType]:
+        """The test function and what is written inside it. Few tests need it."""
+        return frozenset(_written_in(self._code))
 
     def current(self) -> int | None:
         """The step being run now, or ``None`` when the test is out of sight."""

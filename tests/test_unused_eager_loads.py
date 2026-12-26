@@ -523,7 +523,8 @@ def test_reads_of_what_no_option_loaded(engine: Engine) -> None:
         _load(session)
         session.scalars(select(Order).options(selectinload(Order.lines))).all()
         session.expunge_all()
-        plain = session.get_one(Customer, 1)
+        plain = session.get(Customer, 1)
+        assert plain is not None
         assert plain.orders[0].lines
         with_notes = _customers(session, selectinload(Customer.notes))[0]
         assert with_notes.notes

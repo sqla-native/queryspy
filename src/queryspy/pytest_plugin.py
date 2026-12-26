@@ -50,6 +50,7 @@ _FAIL_ON: pytest.StashKey[frozenset[str]] = pytest.StashKey()
 _LOST_WORKERS: pytest.StashKey[list[str]] = pytest.StashKey()
 _NOTES: pytest.StashKey[list[Note]] = pytest.StashKey()
 _DESELECTED: pytest.StashKey[bool] = pytest.StashKey()
+_IS_TEST_FILE: pytest.StashKey[Callable[[str], bool]] = pytest.StashKey()
 _WORKER_NOTES_KEY = "queryspy_notes"
 _WORKER_DESELECTED_KEY = "queryspy_deselected"
 _WORKER_OUTPUT_KEY = "queryspy_findings"
@@ -149,6 +150,7 @@ def pytest_configure(config: pytest.Config) -> None:
         config.stash[_FAIL_ON] = parse_kinds(config.getini("queryspy_fail_on"))
     except ValueError as error:
         raise pytest.UsageError(f"queryspy_fail_on: {error}") from None
+    config.stash[_IS_TEST_FILE] = _test_files(config)
     path = _baseline_path(config)
     _check_prune(config, path)
     if path is not None:
@@ -304,7 +306,7 @@ def _follow(recorder: Recorder, item: pytest.Item) -> Iterator[None]:
     if not isinstance(code, CodeType):
         yield
         return
-    recorder.steps = TestSteps(code, _test_files(item.config))
+    recorder.steps = TestSteps(code, item.config.stash[_IS_TEST_FILE])
     recorder.test_loops = bool(item.config.getini("queryspy_test_loops"))
     try:
         yield

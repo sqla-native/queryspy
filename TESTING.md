@@ -250,6 +250,36 @@ One mutant showed that a conversion in `_writes` did nothing, and it was removed
 The survivors left are equivalent: `strict=` on sequences of one length, and the
 default of an attribute every statement has.
 
+### The audit of the changes after 0.11 (2026-12-26)
+
+Scoped to `_eager`, `_suite`, `_loops`, `_blocking`, `_indexes`, `_steps`, and to what
+changed in `_detect`, `_frames`, `_recorder` and `pytest_plugin`. The widest run killed
+1068 and left 88; the functions that changed were then run again on their own, with
+679 killed and 26 left. Each one left was read, and the doubtful ones were applied by
+hand to the plain suite.
+
+The real gaps, now pinned:
+
+| Mutation | What it proved was unchecked |
+| --- | --- |
+| `{}` and `()` → `None` in `_read` | An object that no eager load follows is read through the same descriptor, and would have crashed. |
+| `step.key` for every step of a loader path | A wildcard option of one entity has a name there and not a property. |
+| `[:1]` → `[:2]` over a key | Only the first column of a primary key starts an index. |
+| the schema of a table → `None` | A `schema_translate_map` that says nothing about the table was never tried. |
+| `SAWarning` dropped from a warning filter | A warning of the driver would have become an error in the application. |
+| `return False` → `return True` in `_in_event_loop` | A coroutine that something other than asyncio runs. |
+| the start directory of pytest dropped | Whether the whole suite was asked for, from another directory. |
+
+**One survivor was a design mistake.** Whether an eager load had found anything was also
+read from the parents still in memory, so a verdict could depend on when the garbage
+collector ran. Nothing needed it, and it was removed.
+
+Functions that every test runs through take the whole suite per mutant. Name the test
+files that cover the change in `pytest_add_cli_args_test_selection`, in a copy of the
+project, and check what is left against the plain suite by hand. The cache of
+`_loops._repeated` hides tests from mutmut like the one of `_frames` does; take the
+decorator off in that copy.
+
 ## Benchmarks
 
 ```bash
