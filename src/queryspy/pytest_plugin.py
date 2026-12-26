@@ -32,10 +32,10 @@ from ._baseline import save as save_baseline
 from ._baseline import split as split_baseline
 from ._baseline import stale as stale_entries
 from ._detect import DEFAULT_THRESHOLD, Finding
-from ._eager import uses
 from ._frames import AppFrame
 from ._internals import lost_parts, note_lost
-from ._kinds import KINDS, N_PLUS_ONE_KINDS, UNUSED_EAGER_LOAD, parse_kinds
+from ._kinds import KINDS, N_PLUS_ONE_KINDS, SUITE_KINDS, parse_kinds
+from ._loads import uses
 from ._recorder import Recorder
 from ._report import render_findings, render_statements
 from ._serialize import to_json, to_sarif
@@ -188,7 +188,7 @@ class _Policy:
     watched: frozenset[str]
     """The kinds that are only recorded when they are asked for by name."""
     takes_notes: bool
-    """Whether the whole run is judged on what became of its eager loads."""
+    """Whether the whole run is judged on what became of what its queries loaded."""
     collect: bool
     """Record even when nothing is enforced, because a report or a baseline
     needs the full picture: an entry nobody looked for is not a fixed one."""
@@ -226,9 +226,9 @@ def _resolve_policy(item: pytest.Item) -> _Policy:
     threshold = DEFAULT_THRESHOLD
     # Watched even in a test exempted from it, or its baseline entries go stale.
     watched = fail_on - _N_PLUS_ONE
-    takes_notes = UNUSED_EAGER_LOAD in watched
-    # One test cannot tell that an eager load is unused, unless it says it can.
-    fail_on -= {UNUSED_EAGER_LOAD}
+    takes_notes = not SUITE_KINDS.isdisjoint(watched)
+    # One test cannot tell that nothing reads what it loads, unless it says it can.
+    fail_on -= SUITE_KINDS
 
     marker = item.get_closest_marker(_MARKER)
     if marker is not None:
@@ -337,8 +337,8 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
     root = str(item.config.rootpath)
     found = recorder.findings(threshold=policy.threshold)
     if policy.takes_notes:
-        found = [finding for finding in found if finding.kind != UNUSED_EAGER_LOAD]
-        _notes(item.config).extend(notes_from(uses(recorder.eager_loads), item.nodeid))
+        found = [finding for finding in found if finding.kind not in SUITE_KINDS]
+        _notes(item.config).extend(notes_from(uses(recorder.loads), item.nodeid))
     if policy.collect:
         _collected(item.config).extend(replace(finding, origin=item.nodeid) for finding in found)
     _enforce(recorder, policy, item.config.stash.get(_BASELINE, None), root)
@@ -390,7 +390,7 @@ def _handle_baseline(
 
     known = session.config.stash[_BASELINE]
     if not judged:
-        known = {entry for entry in known if entry.kind != UNUSED_EAGER_LOAD}
+        known = {entry for entry in known if entry.kind not in SUITE_KINDS}
     gone = stale_entries(known, findings, root=root)
     if not gone:
         return
@@ -477,7 +477,7 @@ def _say_what_is_missing(config: pytest.Config, reporter: Any) -> bool:
 
 
 def _judge(session: pytest.Session, findings: list[Finding], reporter: Any, root: str) -> None:
-    """Report the eager loads that no test read, and fail the run for them."""
+    """Report what is loaded and no test reads, and fail the run for them."""
     unread = judge(_notes(session.config))
     findings.extend(unread)
     if session.config.getoption("--queryspy-baseline-update"):

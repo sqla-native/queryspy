@@ -11,6 +11,8 @@ __all__ = [
     "KINDS",
     "MISSING_INDEX",
     "N_PLUS_ONE_KINDS",
+    "SUITE_KINDS",
+    "UNUSED_COLUMN",
     "UNUSED_EAGER_LOAD",
     "WRITE_LOOP",
     "parse_kinds",
@@ -25,6 +27,7 @@ CARTESIAN_LOAD = "cartesian_load"
 BLOCKING_QUERY = "blocking_query"
 MISSING_INDEX = "missing_index"
 UNUSED_EAGER_LOAD = "unused_eager_load"
+UNUSED_COLUMN = "unused_column"
 CALL_IN_TRANSACTION = "call_in_transaction"
 
 KINDS = (
@@ -34,9 +37,13 @@ KINDS = (
     BLOCKING_QUERY,
     MISSING_INDEX,
     UNUSED_EAGER_LOAD,
+    UNUSED_COLUMN,
     CALL_IN_TRANSACTION,
 )
 """Every finding kind."""
+
+SUITE_KINDS = frozenset({UNUSED_EAGER_LOAD, UNUSED_COLUMN})
+"""The kinds that no single test can tell: what one does not read, another may."""
 
 
 def parse_kinds(value: str | Iterable[str]) -> frozenset[str]:

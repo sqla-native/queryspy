@@ -30,6 +30,7 @@ from .models import (
     Actor,
     Festival,
     Genre,
+    Interview,
     Musician,
     Notice,
     Person,
@@ -410,3 +411,30 @@ async def blocking_work_in_a_thread(session: AsyncSession) -> Any:
             return own.scalar(select(func.count()).select_from(Show))
 
     return await asyncio.to_thread(count)
+
+
+# --------------------------------------------------------- large columns, well used
+
+
+@silent
+def headlines_only(session: Session) -> Any:
+    light = select(Interview).options(load_only(Interview.headline))
+    return [interview.headline for interview in session.scalars(light)]
+
+
+@silent
+def headlines_of_each_show_only(session: Session) -> Any:
+    interviews = selectinload(Show.interviews).defer(Interview.transcript)
+    shows = session.scalars(UPCOMING.options(interviews))
+    return {show.title: [i.headline for i in show.interviews] for show in shows}
+
+
+@silent
+def transcripts_searched_for_a_word(session: Session) -> Any:
+    interviews = session.scalars(select(Interview))
+    return [i.headline for i in interviews if "Well" in i.transcript]
+
+
+@silent
+def one_interview_by_its_headline(session: Session) -> Any:
+    return session.scalars(select(Interview).limit(1)).one().headline

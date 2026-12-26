@@ -40,7 +40,7 @@ from weakref import WeakSet
 from sqlalchemy import Connection, Engine, TextClause, event, inspect
 from sqlalchemy.orm import ORMExecuteState, Session
 
-from . import _clients, _eager, _writes
+from . import _clients, _loads, _writes
 from ._blocking import blocked_function
 from ._cartesian import joined_side_by_side
 from ._detect import (
@@ -61,9 +61,10 @@ from ._kinds import (
     CALL_IN_TRANSACTION,
     CARTESIAN_LOAD,
     MISSING_INDEX,
-    UNUSED_EAGER_LOAD,
+    SUITE_KINDS,
     WRITE_LOOP,
 )
+from ._reads import Load
 from ._sql import render
 from ._transactions import OpenTransactions
 
@@ -235,7 +236,7 @@ class Recorder:
     write_records: list[QueryRecord] = field(default_factory=list)
     cartesian_records: list[CartesianRecord] = field(default_factory=list)
     event_records: list[EventRecord] = field(default_factory=list)
-    eager_loads: list[_eager.EagerLoad] = field(default_factory=list)
+    loads: list[Load] = field(default_factory=list)
     test_loops: bool = False
     """Also report a repeat whose loop is in the test. Needs ``steps``."""
     transactions: OpenTransactions = field(default_factory=OpenTransactions, repr=False)
@@ -265,7 +266,7 @@ class Recorder:
             ),
             *detect_cartesian(self.cartesian_records),
             *detect_events(self.event_records),
-            *detect_unused(self.eager_loads),
+            *detect_unused(self.loads),
             *detect_calls(self.call_records),
         ]
 
@@ -346,8 +347,8 @@ _registration_lock = threading.Lock()
 _registration_depth = 0
 _calls_depth = 0
 """Windows that watch outside calls: those hooks exist only while one is open."""
-_eager_depth = 0
-"""Windows that look for unused eager loads, likewise."""
+_loads_depth = 0
+"""Windows that look for what is loaded for nothing, likewise."""
 
 
 def _describe_entity(state: ORMExecuteState) -> str | None:
@@ -724,14 +725,14 @@ def _on_external_call(method: str, host: str) -> None:
         recorder._call(f"{method} {host}", frame)
 
 
-def _on_eager_query(state: ORMExecuteState) -> None:
-    """Follow the eager loads of a query that the application sends."""
+def _on_loading_query(state: ORMExecuteState) -> None:
+    """Follow what is loaded by a query that the application sends."""
     if not state.is_select or state.is_relationship_load or _ignore_depth.get() > 0:
         return
     listeners = [
         rec
         for rec in _active.get()
-        if UNUSED_EAGER_LOAD in rec.kinds and rec._accepts(state.session)
+        if not SUITE_KINDS.isdisjoint(rec.kinds) and rec._accepts(state.session)
     ]
     if not listeners:
         return
@@ -742,8 +743,8 @@ def _on_eager_query(state: ORMExecuteState) -> None:
     if frame is None:
         return
     wants_stacks = any(recorder.capture_stacks for recorder in listeners)
-    wanted_by = [recorder.eager_loads for recorder in listeners]
-    _eager.follow(state, _eager.Asked(frame if wants_stacks else None, wanted_by))
+    wanted_by = [(recorder.kinds, recorder.loads) for recorder in listeners]
+    _loads.follow(state, _loads.Asked(frame.filename, frame if wants_stacks else None, wanted_by))
 
 
 def _install_calls() -> None:
@@ -783,7 +784,7 @@ def _uninstall() -> None:
 
 def start(recorder: Recorder) -> None:
     """Begin a recording window, installing listeners if this is the first."""
-    global _registration_depth, _calls_depth, _eager_depth
+    global _registration_depth, _calls_depth, _loads_depth
     with _registration_lock:
         if _registration_depth == 0:
             _install()
@@ -794,11 +795,12 @@ def start(recorder: Recorder) -> None:
             _calls_depth += 1
             # Every time: a client may have been imported since the last window.
             _clients.install(_on_external_call)
-        if UNUSED_EAGER_LOAD in recorder.kinds:
-            if _eager_depth == 0:
-                event.listen(Session, "do_orm_execute", _on_eager_query)
-                _eager.install()
-            _eager_depth += 1
+        if not SUITE_KINDS.isdisjoint(recorder.kinds):
+            if _loads_depth == 0:
+                event.listen(Session, "do_orm_execute", _on_loading_query)
+                _loads.install()
+            _loads_depth += 1
+            _loads.watch_encoders()
     _active.set((*_active.get(), recorder))
 
 
@@ -808,7 +810,7 @@ def stop(recorder: Recorder) -> None:
     Constitution rule 4: listeners must be fully removable. The test suite
     asserts ``event.contains`` is False after teardown.
     """
-    global _registration_depth, _calls_depth, _eager_depth
+    global _registration_depth, _calls_depth, _loads_depth
     _active.set(tuple(other for other in _active.get() if other is not recorder))
     with _registration_lock:
         _registration_depth -= 1
@@ -818,11 +820,11 @@ def stop(recorder: Recorder) -> None:
             _calls_depth -= 1
             if _calls_depth == 0:
                 _uninstall_calls()
-        if UNUSED_EAGER_LOAD in recorder.kinds:
-            _eager_depth -= 1
-            if _eager_depth == 0:
-                event.remove(Session, "do_orm_execute", _on_eager_query)
-                _eager.uninstall()
+        if not SUITE_KINDS.isdisjoint(recorder.kinds):
+            _loads_depth -= 1
+            if _loads_depth == 0:
+                event.remove(Session, "do_orm_execute", _on_loading_query)
+                _loads.uninstall()
 
 
 def listeners_installed() -> bool:
@@ -832,5 +834,5 @@ def listeners_installed() -> bool:
         or event.contains(Engine, "begin", _on_connection_begin)
         or event.contains(Session, "after_begin", _on_session_begin)
         or _clients.installed()
-        or _eager.installed()
+        or _loads.installed()
     )

@@ -30,7 +30,7 @@ from sqlalchemy.orm import (
 )
 from sqlalchemy.pool import StaticPool
 
-from queryspy import Recorder, _eager, _internals, ignore, record
+from queryspy import Recorder, _internals, _reads, ignore, record
 from queryspy._internals import (
     PARTS,
     UNKNOWN,
@@ -159,7 +159,7 @@ def test_which_object_a_query_around_this_one_refreshes() -> None:
 
 
 def inspect_state(obj: Any) -> InstanceState[Any]:
-    return _eager.instance_state(obj)
+    return _reads.instance_state(obj)
 
 
 def test_the_loader_options_of_a_query(session: Session) -> None:
@@ -199,10 +199,10 @@ def test_the_loader_options_of_a_query(session: Session) -> None:
 def test_a_descriptor_can_be_switched_and_back() -> None:
     assert _internals.attrs_property() is InstanceState.__dict__["attrs"]
     descriptor = InstrumentedAttribute.__new__(InstrumentedAttribute)
-    assert _internals.switch(descriptor, _eager._WatchedAttribute)
-    assert type(descriptor) is _eager._WatchedAttribute
-    assert not _internals.switch(descriptor, _eager._WatchedAttribute)
-    assert not _internals.switch(property(), _eager._WatchedAttribute)
+    assert _internals.switch(descriptor, _reads._WatchedAttribute)
+    assert type(descriptor) is _reads._WatchedAttribute
+    assert not _internals.switch(descriptor, _reads._WatchedAttribute)
+    assert not _internals.switch(property(), _reads._WatchedAttribute)
 
 
 def test_what_is_not_known_is_told_by_identity() -> None:
@@ -227,7 +227,7 @@ def _without_a_class_to_switch_to(monkeypatch: pytest.MonkeyPatch) -> None:
         __slots__ = ("more",)
         inherit_cache = True
 
-    monkeypatch.setattr(_eager, "_WatchedAttribute", Heavier)
+    monkeypatch.setattr(_reads, "_WatchedAttribute", Heavier)
 
 
 READERS = [

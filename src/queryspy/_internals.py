@@ -218,7 +218,7 @@ def refreshed_by(state: Any) -> Any:
 
 # ----------------------------------------------------- queries while they are read
 
-_NO_EAGER_LOADS = "unused_eager_load reports nothing"
+_NO_LOADS = "unused_eager_load and unused_column report nothing"
 
 
 class LoaderOption(NamedTuple):
@@ -230,13 +230,13 @@ class LoaderOption(NamedTuple):
     """Whether it is a ``contains_eager()``, whose join the query wrote."""
 
 
-@_reads("QueryContext.refresh_state", default=True, without_it=_NO_EAGER_LOADS)
+@_reads("QueryContext.refresh_state", default=True, without_it=_NO_LOADS)
 def is_reload(context: Any) -> bool:
     """Whether the query loads one object again that is there already."""
     return context.refresh_state is not None
 
 
-@_reads("ORMCompileState.attributes, of a query being read", default=(), without_it=_NO_EAGER_LOADS)
+@_reads("ORMCompileState.attributes, of a query being read", default=(), without_it=_NO_LOADS)
 def loader_options(context: Any) -> tuple[LoaderOption, ...]:
     """The loader options of a query, as SQLAlchemy resolved them."""
     return tuple(
@@ -250,20 +250,20 @@ def loader_options(context: Any) -> tuple[LoaderOption, ...]:
     )
 
 
-@_reads("ORMCompileState.current_path", default=(), without_it=_NO_EAGER_LOADS)
+@_reads("ORMCompileState.current_path", default=(), without_it=_NO_LOADS)
 def current_path(context: Any) -> tuple[Any, ...]:
     """The way to the relationship that a query of SQLAlchemy's own loads."""
     return tuple(context.compile_state.current_path)
 
 
-@_reads("QueryContext.execution_options", default=None, without_it=_NO_EAGER_LOADS)
+@_reads("QueryContext.execution_options", default=None, without_it=_NO_LOADS)
 def outermost(context: Any) -> Any:
     """The query of the application that this one is part of: itself, unless
     SQLAlchemy sent it to load a relationship."""
     return context.execution_options.get("sa_top_level_orm_context") or context
 
 
-@_reads("QueryContext.attributes", default=None, without_it=_NO_EAGER_LOADS)
+@_reads("QueryContext.attributes", default=None, without_it=_NO_LOADS)
 def notes_of(context: Any) -> dict[Any, Any] | None:
     """A place to keep something for as long as a query is being read."""
     notes: dict[Any, Any] = context.attributes
@@ -272,8 +272,8 @@ def notes_of(context: Any) -> dict[Any, Any] | None:
 
 # ------------------------------------------------------------- reading attributes
 
-_ATTRS = _part("InstanceState.attrs", _NO_EAGER_LOADS)
-_DESCRIPTOR = _part("InstrumentedAttribute, as a class that can be switched", _NO_EAGER_LOADS)
+_ATTRS = _part("InstanceState.attrs", _NO_LOADS)
+_DESCRIPTOR = _part("InstrumentedAttribute, as a class that can be switched", _NO_LOADS)
 
 
 def attrs_property() -> property | None:

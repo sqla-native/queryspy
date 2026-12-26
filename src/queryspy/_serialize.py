@@ -58,6 +58,11 @@ _RULES: dict[str, tuple[str, str]] = {
         "The query asks for a relationship that nothing reads afterwards. Drop the loader "
         "option, or pass it only where the related rows are used.",
     ),
+    "unused_column": (
+        "Large column loaded and never read",
+        "The query loads a text, JSON or binary column that nothing reads afterwards. Leave "
+        "it out with defer() or load_only().",
+    ),
     "call_in_transaction": (
         "Outside call in an open transaction",
         "An HTTP request was sent between a query and its commit, so the transaction "
