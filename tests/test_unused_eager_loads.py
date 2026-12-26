@@ -241,6 +241,32 @@ def test_what_the_query_did_not_ask_for(engine: Engine, work: Callable[[Session]
     assert _labels(engine, work) == []
 
 
+def test_a_reload_repeats_the_options_of_the_query(engine: Engine) -> None:
+    """After a commit every object is loaded again, by whoever touches it first."""
+
+    def work(session: Session, read: bool) -> None:
+        customer = _load(session)[0]
+        session.commit()
+        assert customer.id == 1
+        if read:
+            assert customer.orders
+
+    assert _labels(engine, lambda s: work(s, False)) == ["Customer.orders"]
+    assert _labels(engine, lambda s: work(s, True)) == []
+
+
+def test_loads_that_no_query_made(engine: Engine) -> None:
+    """SQLAlchemy says that an object was refreshed and has no query to name."""
+
+    def work(session: Session) -> None:
+        customer = _load(session)[0]
+        session.refresh(customer)
+        with Session(engine) as other:
+            assert other.merge(customer, load=False).id == customer.id
+
+    assert _labels(engine, work) == ["Customer.orders"]
+
+
 def test_objects_that_were_there_already(engine: Engine) -> None:
     """The query fills in what they lack, and nothing where they lack nothing."""
 

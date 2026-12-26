@@ -152,6 +152,10 @@ def _path_of(context: Any) -> list[Any]:
 
 def _begin(context: Any) -> dict[Any, EagerLoad]:
     """The eager loads of the query that ``context`` runs, by relationship."""
+    if context.refresh_state is not None:
+        # An object reloaded on its own, with the options it was first loaded with.
+        # Nobody wrote them where the reload happens.
+        return {}
     frame, collections = (None, []) if _claim is None else _claim(context.session)
     if not collections:
         return {}
@@ -176,6 +180,9 @@ def _begin(context: Any) -> dict[Any, EagerLoad]:
 
 def _on_load(state: InstanceState[Any], context: Any, *attributes: Any) -> None:
     """An object was loaded, or a part of it was."""
+    if context is None:
+        # ``refresh()`` and ``merge(load=False)`` end with one that has no query.
+        return
     outermost = context.execution_options.get("sa_top_level_orm_context") or context
     loads = outermost.attributes.get(_NOTE)
     if loads is None:
