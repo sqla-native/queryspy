@@ -41,6 +41,7 @@ from ._report import render_findings, render_statements
 from ._serialize import to_json, to_sarif
 from ._steps import TestSteps
 from ._suite import Note, is_whole_suite, judge, notes_from
+from ._windows import adopting_threads
 from .api import QueryCountError, error_for, record
 
 __all__ = ["queryspy"]
@@ -330,6 +331,7 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
             orm_only=policy.orm_only,
             kinds=policy.watched,
         ) as recorder,
+        adopting_threads(recorder),
         _follow(recorder, item),
     ):
         result = yield

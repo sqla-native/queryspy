@@ -364,10 +364,7 @@ def twice_by_something_else(session: Session) -> Any:
     return [Shows(session).by_title(title) for title in ("Play 1.1", "Play 2.1")]
 
 
-@missed(
-    "each thread starts from the pool, and nothing links it to the loop",
-    repeated_statement="WHERE show.id = :",
-)
+@found(repeated_statement="WHERE show.id = :")
 def handed_to_a_thread_pool(session: Session) -> Any:
     def title(number: int) -> str | None:
         with Session(session.get_bind()) as own:

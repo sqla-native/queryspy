@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import pickle
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from sqlalchemy import bindparam, func, insert, inspect, literal, select, text, update
@@ -438,3 +439,26 @@ def transcripts_searched_for_a_word(session: Session) -> Any:
 @silent
 def one_interview_by_its_headline(session: Session) -> Any:
     return session.scalars(select(Interview).limit(1)).one().headline
+
+
+# ------------------------------------------------------------------------ in threads
+
+
+@silent
+def one_query_in_a_thread(session: Session) -> Any:
+    def titles() -> Any:
+        with Session(session.get_bind()) as own:
+            return own.scalars(select(Show.title)).all()
+
+    with ThreadPoolExecutor(1) as pool:
+        return pool.submit(titles).result()
+
+
+@silent
+def ignored_in_a_thread_too(session: Session) -> Any:
+    def title(number: int) -> str | None:
+        with Session(session.get_bind()) as own:
+            return own.scalar(select(Show.title).where(Show.id == number))
+
+    with ignore(), ThreadPoolExecutor(1) as pool:
+        return list(pool.map(title, range(1, 5)))

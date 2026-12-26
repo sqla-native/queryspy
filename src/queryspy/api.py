@@ -22,8 +22,9 @@ from ._kinds import (
     WRITE_LOOP,
     requested_kinds,
 )
-from ._recorder import Recorder, _resolve_session, pop_ignore, push_ignore, start, stop
+from ._recorder import Recorder, _resolve_session, start, stop
 from ._report import render_findings, render_statements, render_timing
+from ._windows import pop_ignore, push_ignore
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
