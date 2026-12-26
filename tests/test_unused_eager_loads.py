@@ -516,6 +516,22 @@ def test_it_is_all_put_back_after_an_error(engine: Engine) -> None:
     assert not listeners_installed()
 
 
+def test_reads_of_what_no_option_loaded(engine: Engine) -> None:
+    """The attribute is switched for the class, so every object of it passes by."""
+
+    def work(session: Session) -> None:
+        _load(session)
+        session.scalars(select(Order).options(selectinload(Order.lines))).all()
+        session.expunge_all()
+        plain = session.get_one(Customer, 1)
+        assert plain.orders[0].lines
+        with_notes = _customers(session, selectinload(Customer.notes))[0]
+        assert with_notes.notes
+        assert with_notes.orders
+
+    assert _labels(engine, work) == ["Customer.orders", "Order.lines"]
+
+
 def test_a_switched_attribute_does_everything_it_did(engine: Engine) -> None:
     query = select(Customer).where(Customer.orders.any(Order.id == 1)).order_by(Customer.id)
     key = query._generate_cache_key()
