@@ -15,6 +15,7 @@ from ._kinds import (
     BLOCKING_QUERY,
     CALL_IN_TRANSACTION,
     CARTESIAN_LOAD,
+    MISSING_INDEX,
     N_PLUS_ONE_KINDS,
     WRITE_LOOP,
     requested_kinds,
@@ -30,6 +31,7 @@ __all__ = [
     "BlockingQueryError",
     "CallInTransactionError",
     "CartesianLoadError",
+    "MissingIndexError",
     "NPlusOneError",
     "QueryCountError",
     "QuerySpyError",
@@ -66,9 +68,14 @@ class BlockingQueryError(QuerySpyError):
     """A query blocked the event loop of asynchronous code."""
 
 
+class MissingIndexError(QuerySpyError):
+    """A query looked rows up by columns that have no index."""
+
+
 _ERRORS = {
     CARTESIAN_LOAD: CartesianLoadError,
     BLOCKING_QUERY: BlockingQueryError,
+    MISSING_INDEX: MissingIndexError,
     CALL_IN_TRANSACTION: CallInTransactionError,
 }
 
@@ -107,7 +114,7 @@ def record(
 
     ``kinds`` names what to report besides an N+1, with the names that
     ``queryspy_fail_on`` takes: ``write_loop``, ``cartesian_load``,
-    ``blocking_query`` and ``call_in_transaction``. The last one wraps the HTTP
+    ``blocking_query``, ``missing_index`` and ``call_in_transaction``. The last one wraps the HTTP
     clients the application has imported, for the length of the block; the others
     need a window that is not narrowed to a session. ``external_calls=True``,
     ``write_loops=True`` and ``cartesian_loads=True`` are the older way to ask for

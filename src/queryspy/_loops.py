@@ -42,30 +42,45 @@ def _is_waiting(name: str) -> bool:
     return name.endswith("NO_INTERRUPT")
 
 
-@lru_cache(maxsize=1024)
-def _repeated(code: CodeType) -> frozenset[int]:
-    """Every offset of ``code`` that is inside a loop."""
-    instructions = list(dis.get_instructions(code))
+def _way_back(instructions: list[dis.Instruction]) -> dict[int, list[int]]:
+    """For every offset, the offsets of the instructions that can run before it."""
     before: dict[int, list[int]] = defaultdict(list)
-    back: list[tuple[int, int]] = []
     for instruction, following in pairwise(instructions):
         if _falls_through(instruction.opname):
             before[following.offset].append(instruction.offset)
     for instruction in instructions:
         if instruction.opcode in _JUMPS:
             before[instruction.argval].append(instruction.offset)
-            if instruction.argval <= instruction.offset and not _is_waiting(instruction.opname):
-                back.append((instruction.argval, instruction.offset))
+    return before
 
+
+def _between(start: int, end: int, before: dict[int, list[int]]) -> set[int]:
+    """What can run after ``start`` and still reach ``end``."""
+    inside, waiting = {start}, [end]
+    while waiting:
+        offset = waiting.pop()
+        if offset not in inside:
+            inside.add(offset)
+            waiting.extend(before[offset])
+    return inside
+
+
+def _jumps_back(instruction: dis.Instruction) -> bool:
+    return (
+        instruction.opcode in _JUMPS
+        and instruction.argval <= instruction.offset
+        and not _is_waiting(instruction.opname)
+    )
+
+
+@lru_cache(maxsize=1024)
+def _repeated(code: CodeType) -> frozenset[int]:
+    """Every offset of ``code`` that is inside a loop."""
+    instructions = list(dis.get_instructions(code))
+    before = _way_back(instructions)
     found: set[int] = set()
-    for start, end in back:
-        inside, waiting = {start}, [end]
-        while waiting:
-            offset = waiting.pop()
-            if offset not in inside:
-                inside.add(offset)
-                waiting.extend(before[offset])
-        found |= inside
+    for instruction in filter(_jumps_back, instructions):
+        found |= _between(instruction.argval, instruction.offset, before)
     # A frame that is making a call can point past the instruction, at the room
     # the interpreter keeps after it, so an instruction reaches up to the next.
     ends = [following.offset for following in instructions[1:]]

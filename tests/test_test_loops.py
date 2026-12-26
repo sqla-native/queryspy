@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from queryspy import _frames
+from queryspy._steps import Step, TestSteps
 
 from .test_plugin import BOILERPLATE, make_shop
 from .test_steps import HELPERS, outcomes
@@ -283,3 +286,27 @@ with pytest.raises(queryspy.NPlusOneError), queryspy.no_n_plus_one():
 """.strip(),
     )
     assert project.runpytest().parseoutcomes() == {"passed": 1}
+
+
+def _looped() -> int:
+    for _ in range(1):
+        frame = sys._getframe()
+        found = frame.f_lasti
+    return found
+
+
+def test_a_step_with_the_test_out_of_sight() -> None:
+    """What is left to go by is the way to the statement, which may be missing."""
+    steps = TestSteps(_looped.__code__, lambda filename: False)
+    offset = _looped()
+    assert steps.is_asked_for_in_a_loop(Step(0, offset, ()))
+    assert not steps.is_asked_for_in_a_loop(Step(0, None, ()))
+    assert not steps.is_asked_for_in_a_loop(None)
+
+
+def test_a_failure_in_each_run_is_told_from_the_loop_around_it(project: pytest.Pytester) -> None:
+    """The error the test raises is what the user has to see, whatever was found."""
+    _test(project, "names(session, 0, 2)\nraise RuntimeError('first')")
+    result = project.runpytest("--queryspy-strict")
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*RuntimeError: first"])

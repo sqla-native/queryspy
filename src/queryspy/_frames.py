@@ -193,7 +193,7 @@ def call_path(until: CodeType) -> tuple[tuple[tuple[CodeType, int], ...], FrameT
     return tuple(path), None
 
 
-def application_codes(*, unless_under: str) -> list[CodeType]:
+def application_codes(*, unless_under: str | None = None) -> list[CodeType]:
     """The functions of the application on the stack, innermost first, or none
     when a function called ``unless_under`` is on it."""
     codes: list[CodeType] = []

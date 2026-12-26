@@ -76,6 +76,15 @@ def _blocking_hint(finding: Finding) -> str:
     )
 
 
+def _index_hint(finding: Finding) -> str:
+    names = [name.rsplit(".", 1) for name in finding.label.split(" + ")]
+    if len(names) == 1:
+        return f"index=True on {finding.label}, and a migration that creates the index"
+    columns = [column for _, column in names]
+    quoted = ", ".join(repr(name) for name in ("_".join(["ix", names[0][0], *columns]), *columns))
+    return f"Index({quoted}), and a migration that creates it"
+
+
 _HINTS = {
     "lazy_load": _relationship_hint,
     "column_load": _column_hint,
@@ -83,6 +92,7 @@ _HINTS = {
     "write_loop": _write_hint,
     "cartesian_load": _cartesian_hint,
     "blocking_query": _blocking_hint,
+    "missing_index": _index_hint,
     "call_in_transaction": _call_hint,
 }
 

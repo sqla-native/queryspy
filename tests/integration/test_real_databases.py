@@ -519,3 +519,75 @@ async def test_async_drivers_report_the_same(backend: tuple[str, str, str], engi
         ("write_loop", "INSERT queryspy_user", 2),
         ("cartesian_load", "User.addresses + User.notes", 1),
     ]
+
+
+class Shipment(Base):
+    __tablename__ = "queryspy_shipment"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("queryspy_user.id"))
+    carrier: Mapped[str] = mapped_column(String(50))
+    tracking: Mapped[str] = mapped_column(String(50))
+
+
+def _missing(recorder: Recorder) -> list[str]:
+    return [f.label for f in recorder.findings() if f.kind == "missing_index"]
+
+
+def test_a_lookup_without_an_index(engine: Engine) -> None:
+    with record(kinds="missing_index") as recorder, Session(engine) as session:
+        session.scalars(select(Shipment).where(Shipment.carrier == "a")).all()
+        session.scalars(select(Shipment).where(Shipment.id == 1)).all()
+    assert _missing(recorder) == ["queryspy_shipment.carrier"]
+    assert recorder.query_count == 2
+
+
+def test_whether_a_foreign_key_has_an_index_is_up_to_the_database(engine: Engine) -> None:
+    """MySQL creates one for every foreign key and PostgreSQL for none."""
+    with record(kinds="missing_index") as recorder, Session(engine) as session:
+        session.scalars(select(Shipment).where(Shipment.user_id == 1)).all()
+    created = engine.dialect.name == "mysql"
+    assert _missing(recorder) == ([] if created else ["queryspy_shipment.user_id"])
+
+
+def test_an_index_that_only_a_migration_created(engine: Engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(text("CREATE INDEX by_hand ON queryspy_shipment (tracking)"))
+    with record(kinds="missing_index") as recorder, Session(engine) as session:
+        session.scalars(select(Shipment).where(Shipment.tracking == "a")).all()
+    assert _missing(recorder) == []
+
+
+def test_looking_for_an_index_leaves_the_transaction_usable(engine: Engine) -> None:
+    """The question goes out on the connection the application is using."""
+    with record(kinds="missing_index") as recorder, Session(engine) as session:
+        session.add(User(name="kept", bio=""))
+        session.flush()
+        session.scalars(select(Shipment).where(Shipment.carrier == "a")).all()
+        session.commit()
+        assert session.scalar(select(User.id).where(User.name == "kept"))
+    assert _missing(recorder)[0] == "queryspy_shipment.carrier"
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_without_an_index_through_an_async_driver(
+    engine: Engine, backend: tuple[str, str, str]
+) -> None:
+    async_engine = create_async_engine(_url(backend[2]))
+    with record(kinds="missing_index,blocking_query") as recorder:
+        async with AsyncSession(async_engine) as session:
+            await session.scalars(select(Shipment).where(Shipment.carrier == "a"))
+    await async_engine.dispose()
+    assert [f.label for f in recorder.findings()] == ["queryspy_shipment.carrier"]
+    assert recorder.query_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_blocking_query_against_a_server(engine: Engine) -> None:
+    async def dashboard() -> None:
+        with Session(engine) as session:
+            session.scalars(select(User)).all()
+
+    with record(kinds="blocking_query") as recorder:
+        await dashboard()
+    assert [f.label for f in recorder.findings()] == ["dashboard"]

@@ -52,8 +52,9 @@ from ._detect import (
     detect_events,
     detect_writes,
 )
-from ._frames import AppFrame, calling_frame, capture_app_frame, direct_caller
-from ._kinds import BLOCKING_QUERY, CALL_IN_TRANSACTION, CARTESIAN_LOAD, WRITE_LOOP
+from ._frames import AppFrame, application_codes, calling_frame, capture_app_frame, direct_caller
+from ._indexes import unindexed_filter
+from ._kinds import BLOCKING_QUERY, CALL_IN_TRANSACTION, CARTESIAN_LOAD, MISSING_INDEX, WRITE_LOOP
 from ._sql import render
 from ._transactions import OpenTransactions
 
@@ -562,6 +563,29 @@ def _on_write(conn: Connection, statement: Any, parameters: Any, *, many: bool) 
         recorder.write_records.append(record)
 
 
+def _on_unindexed_filter(conn: Connection, compiled: Any, statement: str) -> None:
+    """Record a lookup by columns that no index starts with."""
+    listeners = [rec for rec in _active.get() if rec._wants(MISSING_INDEX)]
+    if not listeners or _ignore_depth.get() > 0 or _asked_by_the_test(listeners):
+        return
+    # Finding out may query the database, which is not for the recorders to see.
+    token = _active.set(())
+    try:
+        label = unindexed_filter(conn, compiled)
+    finally:
+        _active.reset(token)
+    if label is not None:
+        _add_event(listeners, MISSING_INDEX, label, statement)
+
+
+def _asked_by_the_test(listeners: list[Recorder]) -> bool:
+    """Whether no code of the application sent the statement being executed: a
+    check the test makes, or a library at work on its own."""
+    steps = next((rec.steps for rec in listeners if rec.steps is not None), None)
+    codes = application_codes()
+    return not codes or (steps is not None and steps.is_test_code(codes[0]))
+
+
 def _on_compiled(compiled: Any, statement: str) -> None:
     """Record a query that joins two collections side by side."""
     listeners = [rec for rec in _active.get() if rec._wants(CARTESIAN_LOAD)]
@@ -620,6 +644,7 @@ def _on_cursor_execute(
         _on_driver_sql(conn, statement, parameters, many=executemany)
     else:
         _on_compiled(compiled, statement)
+        _on_unindexed_filter(conn, compiled, statement)
     _on_blocking_query(conn, statement)
     keeping = [rec for rec in active if rec.keep_statements]
     if keeping:

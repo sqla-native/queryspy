@@ -361,7 +361,8 @@ def test_classes_decorators_and_doctests(project: pytest.Pytester) -> None:
             >>> for session in open_session(): n_plus_one(session)
             '''
     """)
-    project.makeconftest(
+    make_shop(
+        project,
         BOILERPLATE
         + HELPERS
         + """
@@ -375,9 +376,11 @@ def open_session():
     yield s
     s.close()
     engine.dispose()
-"""
+""",
     )
-    assert outcomes(project, "--doctest-modules") == {"passed": 2, "failed": 1}
+    result = project.runpytest("--queryspy-strict", "--doctest-modules")
+    result.assert_outcomes(passed=2, failed=1)
+    result.stdout.fnmatch_lines(["*N+1 detected: 2 queries for User.addresses*"])
 
 
 def test_what_runs_outside_the_test_is_one_step(project: pytest.Pytester) -> None:

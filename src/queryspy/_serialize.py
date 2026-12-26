@@ -48,6 +48,11 @@ _RULES: dict[str, tuple[str, str]] = {
         "A synchronous driver was used inside an async function, so the event loop served "
         "nothing else until the database answered.",
     ),
+    "missing_index": (
+        "Lookup without an index",
+        "No index starts with a column this query filters on, so the database reads the "
+        "whole table. That is invisible on test data and slow on a real table.",
+    ),
     "call_in_transaction": (
         "Outside call in an open transaction",
         "An HTTP request was sent between a query and its commit, so the transaction "
