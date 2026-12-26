@@ -1,0 +1,97 @@
+"""A whole application, checked the way a user checks theirs.
+
+``tests/scenarios`` is a project of its own: a ticket office with a mistake or a
+good habit in each function, and a test for each. It runs once, under the plugin,
+with every kind of finding turned on. What queryspy says about each function is
+compared with what ``festival.catalogue`` promises, and with nothing left over.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+from xml.etree import ElementTree
+
+import pytest
+
+from .scenarios.festival import correct, mistakes
+from .scenarios.festival.catalogue import SCENARIOS
+
+PROJECT = Path(__file__).parent / "scenarios"
+assert correct
+assert mistakes
+
+BY_THE_TESTS = {
+    "test_silent_loop_in_a_test": {},
+    "test_silent_loop_in_a_helper_of_the_suite": {},
+    "test_silent_check_after_each_step": {},
+    "test_found_loop_of_the_application": {"lazy_load": "Show.tickets"},
+    "test_found_loop_of_the_application_in_each_pass": {"lazy_load": "Show.tickets"},
+}
+
+
+class Session:
+    """What a run of the project said about each of its tests."""
+
+    def __init__(self, folder: Path) -> None:
+        report, outcomes = folder / "report.json", folder / "outcomes.xml"
+        command = [sys.executable, "-m", "pytest", "-q", "-p", "no:asyncio"]
+        command += ["-c", "pytest.ini", "--rootdir", ".", "--queryspy-report", str(report)]
+        done = subprocess.run(
+            [*command, f"--junitxml={outcomes}"],
+            cwd=PROJECT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode == pytest.ExitCode.TESTS_FAILED, done.stdout + done.stderr
+        self.failures: dict[str, str | None] = {}
+        for case in ElementTree.parse(outcomes).iter("testcase"):
+            failure = case.find("failure")
+            assert case.find("error") is None, case.attrib
+            self.failures[_name(case.attrib["name"])] = (
+                None if failure is None else failure.attrib["message"]
+            )
+        self.findings: dict[str, list[dict[str, Any]]] = {name: [] for name in self.failures}
+        for finding in json.loads(report.read_text())["findings"]:
+            self.findings[_name(finding["origin"])].append(finding)
+
+
+def _name(test: str) -> str:
+    return test.rsplit("::", 1)[-1].partition("[")[2].rstrip("]") or test.rsplit("::", 1)[-1]
+
+
+@pytest.fixture(scope="module")
+def project(tmp_path_factory: pytest.TempPathFactory) -> Session:
+    return Session(tmp_path_factory.mktemp("scenarios"))
+
+
+def _keeps(project: Session, name: str, expected: dict[str, str]) -> bool:
+    """Whether these kinds were reported, about these labels, and nothing else."""
+    said = {finding["kind"]: finding["label"] for finding in project.findings[name]}
+    # The report and the verdict of the test have to agree, whatever they say.
+    failure = project.failures[name]
+    assert (failure is not None) is bool(said), (name, failure)
+    assert "queryspy" in (failure or "queryspy"), failure
+    return said.keys() == expected.keys() and all(expected[kind] in said[kind] for kind in said)
+
+
+PROMISES = {name: case.expected for name, case in SCENARIOS.items() if case.gap is None}
+
+
+@pytest.mark.parametrize(("name", "expected"), {**PROMISES, **BY_THE_TESTS}.items())
+def test_a_promise(project: Session, name: str, expected: dict[str, str]) -> None:
+    assert _keeps(project, name, expected), (project.findings[name], project.failures[name])
+
+
+@pytest.mark.parametrize("name", [name for name in SCENARIOS if name not in PROMISES])
+def test_a_known_gap(project: Session, name: str) -> None:
+    """Fails when the gap is closed: move the scenario to the promises."""
+    assert not _keeps(project, name, SCENARIOS[name].expected), SCENARIOS[name].gap
+
+
+def test_every_function_was_run(project: Session) -> None:
+    assert project.failures.keys() == {*SCENARIOS, *BY_THE_TESTS}
