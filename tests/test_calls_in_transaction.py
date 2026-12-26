@@ -145,6 +145,9 @@ def test_a_call_between_a_query_and_its_commit_is_reported_once(
     assert "FROM user" in finding.sql
     assert finding.frame is not None
     assert finding.frame.function == call.__name__
+    code = call.__code__
+    lines = {line for _, _, line in code.co_lines()}
+    assert finding.frame.lineno in lines - {code.co_firstlineno}
 
 
 @pytest.mark.asyncio

@@ -111,6 +111,8 @@ async def test_a_query_that_holds_up_the_loop(
     assert finding.count == 1
     assert finding.frame is not None
     assert finding.frame.filename == __file__
+    assert finding.sql.split()[0] in {"SELECT", "INSERT"}
+    assert finding.sql == " ".join(finding.sql.split())
 
 
 @pytest.mark.asyncio
