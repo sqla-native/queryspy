@@ -9,6 +9,7 @@ compared with what ``festival.catalogue`` promises, and with nothing left over.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -66,6 +67,8 @@ def _name(test: str) -> str:
 
 @pytest.fixture(scope="module")
 def project(tmp_path_factory: pytest.TempPathFactory) -> Session:
+    if "MUTANT_UNDER_TEST" in os.environ:
+        pytest.skip("a process of its own does not run under mutmut")
     return Session(tmp_path_factory.mktemp("scenarios"))
 
 
