@@ -379,8 +379,8 @@ def test_what_runs_outside_the_test_is_one_step(project: pytest.Pytester) -> Non
 
         @pytest.fixture
         def seeded(queryspy, session):
-            find(session, "u0")
-            find(session, "u1")
+            for name in ("u0", "u1"):
+                find(session, name)
 
         def test_it(seeded, queryspy, session):
             (finding,) = queryspy.findings()
@@ -485,3 +485,107 @@ def test_the_test_s_variables_are_released_when_it_ends(project: pytest.Pytester
             assert kept[0]() is None
     """)
     project.runpytest().assert_outcomes(passed=2)
+
+
+POSITIONS = """
+
+def by_name(session, name):
+    return session.scalars(select(User).where(User.name == name)).one()
+
+
+def compare(session):
+    left = by_name(session, "u0")
+    right = by_name(session, "u1")
+    return left, right
+
+
+def compare_addresses(session):
+    left, right = compare(session)
+    return list(left.addresses), list(right.addresses)
+
+
+def names(session, wanted):
+    return [by_name(session, name) for name in wanted]
+
+
+def descend(session, wanted):
+    if wanted:
+        by_name(session, wanted[0])
+        descend(session, wanted[1:])
+
+
+async def compare_async(session):
+    left = (await session.scalars(select(User).where(User.name == "u0"))).one()
+    right = (await session.scalars(select(User).where(User.name == "u1"))).one()
+    return left, right
+
+
+async def names_async(session, wanted):
+    for name in wanted:
+        (await session.scalars(select(User).where(User.name == name))).one()
+"""
+
+
+def test_two_calls_inside_the_application_are_two_places(project: pytest.Pytester) -> None:
+    """The test makes one call. What that call does one after the other is no more
+    a loop than what the test does, for a query and for a lazy load."""
+    project.makepyfile(service="from conftest import *" + POSITIONS)
+    project.makepyfile("""
+        import service
+
+        def test_two_lookups(session):
+            service.compare(session)
+
+        def test_two_lazy_loads(session):
+            service.compare_addresses(session)
+    """)
+    assert outcomes(project) == {"passed": 2}
+
+
+def test_a_loop_inside_the_application_is_one_place(project: pytest.Pytester) -> None:
+    """A recursion too: each level is deeper on the stack, and does the same."""
+    project.makepyfile(service="from conftest import *" + POSITIONS)
+    project.makepyfile("""
+        import service
+
+        def test_loop(session):
+            service.names(session, ["u0", "u1", "u2"])
+
+        def test_recursion(session):
+            service.descend(session, ["u0", "u1", "u2"])
+    """)
+    assert outcomes(project) == {"failed": 2}
+
+
+def test_places_are_found_through_an_async_session(project: pytest.Pytester) -> None:
+    project.makeini("[pytest]\nasyncio_mode = auto\n")
+    project.makepyfile(
+        service="from conftest import *" + POSITIONS,
+        test_async="""
+            import pytest_asyncio
+            import service
+            from conftest import Address, Base, User
+            from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+            from sqlalchemy.pool import StaticPool
+
+            @pytest_asyncio.fixture
+            async def db():
+                engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+                async with engine.begin() as conn:
+                    await conn.run_sync(Base.metadata.create_all)
+                async with AsyncSession(engine) as s:
+                    s.add_all(User(name=f"u{n}", addresses=[Address(email="e")]) for n in range(3))
+                    await s.commit()
+                    s.expunge_all()
+                    yield s
+                await engine.dispose()
+
+            async def test_two_places(db):
+                await service.compare_async(db)
+                await db.run_sync(service.compare_addresses)
+
+            async def test_a_loop(db):
+                await service.names_async(db, ["u0", "u1", "u2"])
+        """,
+    )
+    assert outcomes(project) == {"passed": 1, "failed": 1}

@@ -35,7 +35,7 @@ from collections.abc import Iterator
 from types import CodeType, FrameType
 from typing import Any
 
-from ._frames import _greenlet_frames
+from ._frames import _greenlet_frames, call_path
 
 __all__ = ["TestSteps"]
 
@@ -87,6 +87,11 @@ class TestSteps:
         if self._frame is None:
             self._frame = self._find()
         return None if self._frame is None else self._frame.f_lasti
+
+    def position(self) -> tuple[Any, ...]:
+        """The step, and the way from it to the statement being run: a function
+        the test calls once may itself do two things one after the other."""
+        return (self.current(), *call_path(self._code))
 
     def close(self) -> None:
         """Let go of the frame, and of every local variable it keeps alive: one of

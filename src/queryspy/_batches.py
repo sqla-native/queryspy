@@ -1,0 +1,152 @@
+"""Repeats that are the fix, not the problem.
+
+Reading a table page by page, or a long list of keys in chunks, runs one
+statement over and over on purpose. Its text is the same as that of a loop over
+items. What differs is how the values change from one run to the next: a loop
+over items changes a value the statement compares for equality, while a walk
+moves only its cursor, and a chunked load only the members of one ``IN`` list.
+
+The values are read here, compared with each other and dropped. They are never
+stored on a finding, and never reach a report or a baseline.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from itertools import pairwise
+from typing import Any
+
+from sqlalchemy.sql import operators, visitors
+from sqlalchemy.sql.elements import BindParameter, ClauseElement
+
+__all__ = ["is_batched"]
+
+_RANGES = frozenset({operators.gt, operators.ge, operators.lt, operators.le})
+
+_SMALLEST_CHUNK = 50
+"""How long a list has to be to count as a chunk. One customer's ten orders are
+an ``IN`` list too, and a loop over customers sends one per customer."""
+
+
+@dataclass(frozen=True)
+class _Values:
+    """The values one run of a statement was given, by the part they play."""
+
+    limit: Any = None
+    offset: Any = None
+    plain: list[Any] = field(default_factory=list)
+    bounds: list[Any] = field(default_factory=list)
+    lists: list[Any] = field(default_factory=list)
+
+
+def _value(bind: Any, parameters: Mapping[str, Any]) -> Any:
+    return parameters.get(bind.key, bind.effective_value)
+
+
+def _bind_of(clause: Any) -> Any:
+    return clause if isinstance(clause, BindParameter) else None
+
+
+def _roles(statement: ClauseElement) -> dict[int, str]:
+    """What each bound parameter is for, by ``id``; one not listed is plain."""
+    roles = {
+        id(getattr(statement, "_limit_clause", None)): "limit",
+        id(getattr(statement, "_offset_clause", None)): "offset",
+    }
+    for node in visitors.iterate(statement):
+        operator = getattr(node, "operator", None)
+        if operator in _RANGES:
+            roles[id(getattr(node, "left", None))] = "bounds"
+            roles[id(getattr(node, "right", None))] = "bounds"
+        elif operator is operators.in_op:
+            roles[id(getattr(node, "right", None))] = "lists"
+    return roles
+
+
+def _read(statement: Any, parameters: Any) -> _Values | None:
+    """The values of one run, or ``None`` when they cannot be told apart:
+    ``text()`` and driver-level SQL do not say what a parameter is for."""
+    if not getattr(statement, "is_select", False):
+        return None
+    given = parameters if isinstance(parameters, Mapping) else {}
+    roles = _roles(statement)
+    single: dict[str, Any] = {}
+    many: dict[str, list[Any]] = {"plain": [], "bounds": [], "lists": []}
+    for node in visitors.iterate(statement):
+        bind = _bind_of(node)
+        if bind is None:
+            continue
+        role = roles.get(id(bind), "plain")
+        if role in many:
+            many[role].append(_value(bind, given))
+        else:
+            single[role] = _value(bind, given)
+    return _Values(**single, **many)
+
+
+def _all_equal(values: Iterable[Any]) -> bool:
+    first, *rest = values
+    return all(value == first for value in rest)
+
+
+def _moves_one_way(cursor: Sequence[Any]) -> bool:
+    steps = list(pairwise(cursor))
+    return all(a < b for a, b in steps) or all(a > b for a, b in steps)
+
+
+def _full_pages(cursor: Sequence[Any], size: int) -> bool:
+    """Whether each step skips a page or more. Only a number says how far it
+    moved; the last step may be short, because it follows the last page."""
+    if not all(isinstance(value, int) for value in cursor):
+        return True
+    return all(abs(b - a) >= size for a, b in list(pairwise(cursor))[:-1])
+
+
+def _is_walk(runs: list[_Values]) -> bool:
+    """Paging, by ``OFFSET`` or by a key that every page starts after."""
+    size = runs[0].limit
+    if not isinstance(size, int) or size < 2 or not _all_equal(run.limit for run in runs):
+        return False
+    if not _all_equal(run.lists for run in runs):
+        return False
+    if not _all_equal(run.offset for run in runs):
+        cursor = [run.offset for run in runs]
+        return _all_equal(run.bounds for run in runs) and _is_cursor(cursor, size)
+    moving = [bound for bound in zip(*(run.bounds for run in runs), strict=True)]
+    moving = [bound for bound in moving if not _all_equal(bound)]
+    return len(moving) == 1 and _is_cursor(moving[0], size)
+
+
+def _is_cursor(cursor: Sequence[Any], size: int) -> bool:
+    return _moves_one_way(cursor) and _full_pages(cursor, size)
+
+
+def _is_chunked(runs: list[_Values]) -> bool:
+    """One list of keys, cut into pieces of one size with a shorter one left."""
+    if not _all_equal((run.limit, run.offset, run.bounds) for run in runs):
+        return False
+    changing = [keys for keys in zip(*(run.lists for run in runs), strict=True)]
+    changing = [keys for keys in changing if not _all_equal(keys)]
+    if len(changing) != 1:
+        return False
+    chunks = changing[0]
+    sizes = sorted((len(chunk) for chunk in chunks), reverse=True)
+    if sizes[0] < _SMALLEST_CHUNK or not _all_equal(sizes[:-1]):
+        return False
+    return len(set().union(*chunks)) == sum(sizes)
+
+
+def is_batched(runs: Iterable[tuple[Any, Any]]) -> bool:
+    """Whether these runs of one statement, each given as the statement and the
+    parameters it was executed with, page through a result or split one list."""
+    values = [_read(statement, parameters) for statement, parameters in runs]
+    known = [value for value in values if value is not None]
+    if len(known) != len(values):
+        return False
+    try:
+        return _all_equal(run.plain for run in known) and (_is_walk(known) or _is_chunked(known))
+    except (TypeError, ValueError):
+        # Values that do not compare or hash, or runs that differ in how many
+        # parameters they have. Nothing was recognised, so nothing is excused.
+        return False

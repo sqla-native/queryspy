@@ -91,15 +91,16 @@ def test_session_get_loop(session: Session) -> None:
 
 
 def test_parents_fetched_one_by_one_with_configured_eager_loading(session: Session) -> None:
-    """Two repeated templates, neither carrying lazy_loaded_from."""
+    """The loop fetches parents. The eager loads that follow each are the ORM's,
+    and go away with it, so there is one thing to fix and one finding."""
     with record() as spy:
         for team_id in (1, 2, 3):
             team = session.get(Team, team_id)
             assert team is not None
             list(team.members)
 
-    kinds = _kinds(spy)
-    assert kinds == ["repeated_statement", "repeated_statement"]
+    (finding,) = spy.findings()
+    assert (finding.kind, finding.entity, finding.count) == ("repeated_statement", "Team", 3)
 
 
 def test_a_lazy_load_is_reported_once_not_twice(session: Session) -> None:

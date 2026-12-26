@@ -30,17 +30,20 @@ from __future__ import annotations
 import re
 import threading
 import time
+from collections import Counter
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
+from weakref import WeakSet
 
-from sqlalchemy import Connection, Engine, TextClause, event
+from sqlalchemy import Connection, Engine, TextClause, event, inspect
 from sqlalchemy.orm import ORMExecuteState, Session
 
 from . import _clients
 from ._detect import DEFAULT_THRESHOLD, Finding, detect, detect_calls
 from ._frames import AppFrame, calling_frame, capture_app_frame, direct_caller
+from ._sql import render
 from ._transactions import OpenTransactions
 
 if TYPE_CHECKING:
@@ -117,19 +120,29 @@ class QueryRecord:
 
     Still counted - a query that ran, ran - but excluded from detection."""
 
-    step: int | None = None
-    """Where the test function was when this ran, for a window that follows one.
-    Records of two different steps are never repeats of each other."""
+    step: tuple[Any, ...] | None = None
+    """Where the test function, and every function it called on the way here, was
+    when this ran, for a window that follows a test. Records of two different
+    places are never repeats of each other."""
+
+    is_eager_load: bool = False
+    """SQLAlchemy's own loader ran this: a ``selectinload`` or ``subqueryload``
+    batch, or a mapped eager relationship reloaded by ``refresh()``. How often
+    it runs is the ORM's batching, so it is never a repeat to report."""
+
+    parameters: Any = field(default=None, repr=False)
+    """The values passed next to the statement, if any. Compared by
+    ``is_batched`` to tell paging from a loop, and never reported."""
 
     @cached_property
     def sql(self) -> str:
         """The statement as a template, compiled on first use and then cached.
 
         Bind parameters stay as named placeholders, so the same query shape with
-        different values compares equal - and no parameter *values* are ever
-        captured.
+        different values compares equal - and no parameter *values* are ever in
+        it.
         """
-        return " ".join(str(self.statement).split())
+        return render(self.statement)
 
 
 @dataclass(frozen=True)
@@ -302,7 +315,57 @@ def _current_step(listeners: list[Recorder]) -> int | None:
     return next((rec.steps.current() for rec in listeners if rec.steps is not None), None)
 
 
-def _plain_record(statement: Any, frame: AppFrame | None, step: int | None) -> QueryRecord:
+def _current_position(listeners: list[Recorder]) -> tuple[Any, ...] | None:
+    """The step for a record, and the calls that led from it to the statement."""
+    return next((rec.steps.position() for rec in listeners if rec.steps is not None), None)
+
+
+_just_written: WeakSet[Any] = WeakSet()
+"""The state of every object a flush wrote on its own, until it is read back."""
+
+
+def _on_flush(session: Session, flush_context: Any) -> None:
+    """Remember what a flush wrote, for ``_reads_back_a_write``.
+
+    Only an object that was the one of its class: a flush of many rows and then
+    a refresh of each is a round trip per row that one query could replace.
+    """
+    changed = (obj for obj in session.dirty if session.is_modified(obj))
+    written = [*session.new, *changed]
+    classes = Counter(type(obj) for obj in written)
+    _just_written.update(inspect(obj) for obj in written if classes[type(obj)] == 1)
+
+
+def _reads_back_a_write(state: ORMExecuteState) -> bool:
+    """Whether this reload reads what the flush before it wrote.
+
+    A repository that saves an object and refreshes it, to see the server's
+    defaults, asks for that once per save. It is part of the write, and there is
+    nothing to batch it with. A second reload of the same write is not."""
+    written = getattr(state.load_options, "_refresh_state", None)
+    if not state.is_column_load or written not in _just_written:
+        return False
+    _just_written.discard(written)
+    return True
+
+
+def _is_refreshing(state: ORMExecuteState) -> bool:
+    """Whether a mapped eager relationship is being reloaded by ``refresh()``, or
+    along with an expired object.
+
+    SQLAlchemy loads it for that one object the way it does a lazy load,
+    ``lazy_loaded_from`` included, and no loader option would change that. The
+    execution it is part of says which object it refreshes. Measured on 2.0.13
+    and 2.1; where SQLAlchemy stops saying so, this is a lazy load again.
+    """
+    outer = state.execution_options.get("sa_top_level_orm_context")
+    refreshed = getattr(getattr(outer, "load_options", None), "_refresh_state", None)
+    return refreshed is not None and refreshed is state.lazy_loaded_from
+
+
+def _plain_record(
+    statement: Any, frame: AppFrame | None, step: tuple[Any, ...] | None, parameters: Any = None
+) -> QueryRecord:
     """A record with nothing ORM-specific to say: Core, or ``text()``."""
     return QueryRecord(
         statement=statement,
@@ -314,18 +377,24 @@ def _plain_record(statement: Any, frame: AppFrame | None, step: int | None) -> Q
         frame=frame,
         ignored=_ignore_depth.get() > 0,
         step=step,
+        parameters=parameters,
     )
 
 
-def _orm_record(state: ORMExecuteState, frame: AppFrame | None, step: int | None) -> QueryRecord:
+def _orm_record(
+    state: ORMExecuteState, frame: AppFrame | None, step: tuple[Any, ...] | None
+) -> QueryRecord | None:
     if not state.is_select:
         # ``text()`` run through a Session. Its load options do not exist, and
         # reading ``lazy_loaded_from`` would raise inside the user's execute.
         return _plain_record(state.statement, frame, step)
     path, uselist = _describe_path(state)
+    is_lazy_load = state.lazy_loaded_from is not None and not _is_refreshing(state)
+    if _reads_back_a_write(state):
+        return None
     return QueryRecord(
         statement=state.statement,
-        is_lazy_load=state.lazy_loaded_from is not None,
+        is_lazy_load=is_lazy_load,
         is_column_load=bool(state.is_column_load),
         entity=_describe_entity(state),
         path=path,
@@ -333,6 +402,8 @@ def _orm_record(state: ORMExecuteState, frame: AppFrame | None, step: int | None
         frame=frame,
         ignored=_ignore_depth.get() > 0,
         step=step,
+        is_eager_load=bool(state.is_relationship_load) and not is_lazy_load,
+        parameters=state.parameters,
     )
 
 
@@ -347,9 +418,10 @@ def _on_orm_execute(state: ORMExecuteState) -> None:
     if not listeners:
         return
     frame = capture_app_frame() if any(rec.capture_stacks for rec in listeners) else None
-    record = _orm_record(state, frame, _current_step(listeners))
-    for recorder in listeners:
-        recorder.orm_records.append(record)
+    record = _orm_record(state, frame, _current_position(listeners))
+    if record is not None:
+        for recorder in listeners:
+            recorder.orm_records.append(record)
 
 
 def _on_core_execute(
@@ -359,16 +431,24 @@ def _on_core_execute(
     params: Any,
     execution_options: Any,
 ) -> None:
+    if _is_read(clauseelement):
+        _on_direct_read(clauseelement, params)
+
+
+def _on_direct_read(statement: Any, parameters: Any) -> None:
+    """Record a read sent to a ``Connection``, if the application sent it."""
     # A recorder narrowed to one session wants that session's statements, and
     # a statement sent straight to a Connection belongs to no session.
     listeners = [rec for rec in _active.get() if rec.session_filter is None and not rec.orm_only]
-    if not listeners or not _is_read(clauseelement):
+    if not listeners:
         return
     direct, frame = direct_caller()
     if not direct:
         return
     wants_stacks = any(recorder.capture_stacks for recorder in listeners)
-    record = _plain_record(clauseelement, frame if wants_stacks else None, _current_step(listeners))
+    record = _plain_record(
+        statement, frame if wants_stacks else None, _current_position(listeners), parameters
+    )
     for recorder in listeners:
         recorder.core_records.append(record)
 
@@ -384,6 +464,10 @@ def _on_cursor_execute(
     active = _active.get()
     if not active:
         return
+    if getattr(context, "compiled", None) is None and _TEXT_READ.match(statement):
+        # ``exec_driver_sql()``, the one way to run SQL that skips
+        # ``before_execute``. Every other statement was compiled.
+        _on_direct_read(statement, None)
     keeping = [rec for rec in active if rec.keep_statements]
     if keeping:
         frame = capture_app_frame() if any(rec.capture_stacks for rec in keeping) else None
@@ -456,6 +540,7 @@ def _uninstall_calls() -> None:
 
 def _install() -> None:
     event.listen(Session, "do_orm_execute", _on_orm_execute)
+    event.listen(Session, "after_flush", _on_flush)
     event.listen(Engine, "before_execute", _on_core_execute)
     event.listen(Engine, "before_cursor_execute", _on_cursor_execute)
     event.listen(Engine, "after_cursor_execute", _on_cursor_execute_done)
@@ -463,6 +548,7 @@ def _install() -> None:
 
 def _uninstall() -> None:
     event.remove(Session, "do_orm_execute", _on_orm_execute)
+    event.remove(Session, "after_flush", _on_flush)
     event.remove(Engine, "before_execute", _on_core_execute)
     event.remove(Engine, "before_cursor_execute", _on_cursor_execute)
     event.remove(Engine, "after_cursor_execute", _on_cursor_execute_done)
@@ -506,6 +592,7 @@ def listeners_installed() -> bool:
     """Whether queryspy currently has listeners registered. Used by the tests."""
     return (
         event.contains(Session, "do_orm_execute", _on_orm_execute)
+        or event.contains(Session, "after_flush", _on_flush)
         or event.contains(Engine, "before_execute", _on_core_execute)
         or event.contains(Engine, "before_cursor_execute", _on_cursor_execute)
         or event.contains(Engine, "after_cursor_execute", _on_cursor_execute_done)

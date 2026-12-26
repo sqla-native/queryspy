@@ -30,7 +30,9 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from ._batches import is_batched
 
 if TYPE_CHECKING:
     # Import-time only: _recorder imports detect() at runtime, and routing this
@@ -144,6 +146,7 @@ def _collect(
     threshold: int,
     claimed: set[int],
     by_step: bool,
+    is_deliberate: Callable[[list[QueryRecord]], bool] = lambda group: False,
 ) -> list[Finding]:
     """Group ``candidates`` (indices into ``records``) and emit findings.
 
@@ -152,9 +155,9 @@ def _collect(
 
     With ``by_step`` a group is counted within each step of the test, and one
     that repeats in several steps is still one finding, described by the step
-    where it repeats most.
+    where it repeats most. A group that ``is_deliberate`` is not reported.
     """
-    grouped: dict[str, dict[int | None, list[int]]] = defaultdict(lambda: defaultdict(list))
+    grouped: dict[str, dict[Any, list[int]]] = defaultdict(lambda: defaultdict(list))
     for index in candidates:
         group_key = key(records[index])
         if group_key is not None:
@@ -162,7 +165,11 @@ def _collect(
 
     findings: list[Finding] = []
     for label, steps in grouped.items():
-        repeated = [indices for indices in steps.values() if len(indices) >= threshold]
+        repeated = [
+            indices
+            for indices in steps.values()
+            if len(indices) >= threshold and not is_deliberate([records[i] for i in indices])
+        ]
         if not repeated:
             continue
         findings.append(_build(kind, label, [records[i] for i in max(repeated, key=len)]))
@@ -182,7 +189,13 @@ def _column_key(record: QueryRecord) -> str | None:
     return record.entity or record.sql
 
 
+def _pages_or_chunks(group: list[QueryRecord]) -> bool:
+    return is_batched((record.statement, record.parameters) for record in group)
+
+
 def _statement_key(record: QueryRecord) -> str | None:
+    if record.is_eager_load:
+        return None
     sql = record.sql
     return None if is_probe(sql) else normalize_literals(sql)
 
@@ -208,7 +221,14 @@ def detect(
 
     remaining = [i for i in everything if i not in claimed]
     findings += _collect(
-        records, remaining, "repeated_statement", _statement_key, threshold, claimed, by_step
+        records,
+        remaining,
+        "repeated_statement",
+        _statement_key,
+        threshold,
+        claimed,
+        by_step,
+        _pages_or_chunks,
     )
 
     findings.sort(key=lambda f: (-f.count, f.label))

@@ -1,0 +1,70 @@
+"""Each shape of statement is rendered once, and never mistaken for another."""
+
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from queryspy import _sql, record
+
+from .conftest import Address, User
+
+
+@pytest.fixture(autouse=True)
+def renders(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """An empty cache, and every statement that had to be compiled."""
+    compiled: list[object] = []
+    compile_statement = _sql._compile
+
+    def spy(statement: object) -> str:
+        compiled.append(statement)
+        return compile_statement(statement)
+
+    monkeypatch.setattr(_sql, "_rendered", {})
+    monkeypatch.setattr(_sql, "_compile", spy)
+    return compiled
+
+
+def test_a_shape_is_rendered_once(session: Session, renders: list[object]) -> None:
+    with record() as spy:
+        for n in range(1, 4):
+            session.scalars(select(User).where(User.id == n)).all()
+    (finding,) = spy.findings()
+    assert finding.count == 3
+    assert len(renders) == 1
+
+
+def test_what_the_cache_returns_is_what_rendering_gives() -> None:
+    statements = [
+        select(User.id).where(User.id == 1),
+        select(User.id).where(User.name == "x"),
+        select(User.id).where(User.id.in_([1, 2])),
+        select(Address.id).limit(3),
+        text("SELECT 1"),
+        text("SELECT  2"),
+    ]
+    expected = [" ".join(str(statement).split()) for statement in statements]
+    assert [_sql.render(statement) for statement in statements] == expected
+    assert [_sql.render(statement) for statement in statements] == expected
+
+
+def test_what_has_no_cache_key_is_rendered_every_time(renders: list[object]) -> None:
+    class Uncacheable:
+        def _generate_cache_key(self) -> None:
+            return None
+
+        def __str__(self) -> str:
+            return "SELECT\n  1"
+
+    assert _sql.render(Uncacheable()) == "SELECT 1"
+    assert _sql.render("SELECT\n 1") == "SELECT 1"
+    assert _sql._rendered == {}
+    assert len(renders) == 2
+
+
+def test_the_cache_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_sql, "_MAX_SHAPES", 2)
+    for name in ("a", "b", "c"):
+        assert _sql.render(text(f"SELECT {name}")) == f"SELECT {name}"
+    assert len(_sql._rendered) == 1
