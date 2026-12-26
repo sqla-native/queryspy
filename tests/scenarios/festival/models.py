@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
-from sqlalchemy import Column, ForeignKey, ForeignKeyConstraint, Table, select
+from sqlalchemy import JSON, Column, ForeignKey, ForeignKeyConstraint, Table, Text, select
 from sqlalchemy.ext.associationproxy import AssociationProxy, association_proxy
 from sqlalchemy.ext.asyncio import AsyncAttrs
 from sqlalchemy.ext.hybrid import hybrid_property
@@ -85,6 +85,7 @@ class Show(Base):
     )
     genres: Mapped[list[Genre]] = relationship(secondary=show_genre)
     reviews: Mapped[list[Review]] = relationship(back_populates="show", cascade="all")
+    interviews: Mapped[list[Interview]] = relationship(cascade="all")
     ticket_codes: AssociationProxy[list[str]] = association_proxy("tickets", "code")
 
     def __str__(self) -> str:
@@ -124,6 +125,18 @@ class Review(Base):
     parent_id: Mapped[int | None] = mapped_column(ForeignKey("review.id"), index=True)
     show: Mapped[Show] = relationship(back_populates="reviews")
     replies: Mapped[list[Review]] = relationship()
+
+
+class Interview(Base):
+    """A few lines to list, and a lot of text that comes with them."""
+
+    __tablename__ = "interview"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    headline: Mapped[str]
+    transcript: Mapped[str] = mapped_column(Text)
+    waveform: Mapped[Any] = mapped_column(JSON, deferred=True)
+    show_id: Mapped[int] = mapped_column(ForeignKey("show.id"), index=True)
 
 
 class Person(Base):
@@ -221,6 +234,9 @@ def everything() -> list[Base]:
                 ticket.holder = f"Eva {code}"
                 show.tickets.append(ticket)
             replies = [Review(text="Agreed", show=show)]
+            show.interviews.append(
+                Interview(headline=f"On {show.title}", transcript="Well, " * 9, waveform=[1, 2])
+            )
             show.reviews.append(Review(text="Good", replies=replies))
             rows.append(show)
         rows.append(Festival(year=2020 + n, days=[Day()], sponsors=[Sponsor(), Sponsor()]))

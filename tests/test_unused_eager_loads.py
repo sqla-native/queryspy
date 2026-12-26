@@ -29,7 +29,7 @@ from sqlalchemy.orm import (
 )
 from sqlalchemy.pool import StaticPool
 
-from queryspy import Finding, Recorder, _eager, ignore, record
+from queryspy import Finding, Recorder, _loads, _reads, ignore, record
 from queryspy._recorder import listeners_installed
 
 
@@ -478,17 +478,17 @@ def test_only_the_relationship_is_switched_and_only_meanwhile(engine: Engine) ->
 
 
 def _a_listener(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
-    event.listen(Mapper, "load", _eager._on_load, raw=True)
-    return lambda: event.remove(Mapper, "load", _eager._on_load)
+    event.listen(Mapper, "load", _loads._on_load, raw=True)
+    return lambda: event.remove(Mapper, "load", _loads._on_load)
 
 
 def _the_property(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
-    monkeypatch.setattr(InstanceState, "attrs", property(_eager._watched_attrs))
+    monkeypatch.setattr(InstanceState, "attrs", property(_reads._watched_attrs))
     return monkeypatch.undo
 
 
 def _a_descriptor(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
-    monkeypatch.setattr(_eager, "_switched", [Customer.orders])
+    monkeypatch.setattr(_reads, "_switched", [Customer.orders])
     return monkeypatch.undo
 
 
@@ -497,11 +497,11 @@ def test_any_part_left_behind_counts(
     monkeypatch: pytest.MonkeyPatch, leave: Callable[[pytest.MonkeyPatch], Callable[[], None]]
 ) -> None:
     """What the tests about cleaning up rely on."""
-    assert not _eager.installed()
+    assert not _loads.installed()
     put_back = leave(monkeypatch)
-    assert _eager.installed()
+    assert _loads.installed()
     put_back()
-    assert not _eager.installed()
+    assert not _loads.installed()
 
 
 def test_it_is_all_put_back_after_an_error(engine: Engine) -> None:
@@ -562,7 +562,8 @@ def test_an_attribute_that_cannot_be_switched_is_taken_as_read(
         __slots__ = ("extra",)
         inherit_cache = True
 
-    monkeypatch.setattr("queryspy._eager._WatchedAttribute", Own)
+    monkeypatch.setattr("queryspy._internals._lost", {})
+    monkeypatch.setattr("queryspy._reads._WatchedAttribute", Own)
     assert _labels(engine, _load) == []
     monkeypatch.undo()
 

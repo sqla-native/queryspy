@@ -4,7 +4,7 @@ Pure ASGI3 with no framework dependency and no new packages - it speaks the
 protocol directly, so it mounts the same way on any ASGI app.
 
 Requests are isolated from each other by the recorder's context variable, so
-this stays correct under concurrency. See `_recorder._active`.
+this stays correct under concurrency. See `_windows.py`.
 
 Intended for development and staging. It records every request, and stack
 capture is not free; `capture_stacks=False` cuts most of the cost if you want

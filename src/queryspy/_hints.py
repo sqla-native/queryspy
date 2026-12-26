@@ -92,6 +92,13 @@ def _unused_hint(finding: Finding) -> str:
     )
 
 
+def _column_not_read_hint(finding: Finding) -> str:
+    return (
+        f"defer({finding.label}) in the options of this query, or of the loader that brings "
+        f"{finding.label.partition('.')[0]} in"
+    )
+
+
 _HINTS = {
     "lazy_load": _relationship_hint,
     "column_load": _column_hint,
@@ -101,6 +108,7 @@ _HINTS = {
     "blocking_query": _blocking_hint,
     "missing_index": _index_hint,
     "unused_eager_load": _unused_hint,
+    "unused_column": _column_not_read_hint,
     "call_in_transaction": _call_hint,
 }
 

@@ -1,0 +1,227 @@
+"""Changes: one statement per row, and the statement that would do."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+from sqlalchemy import bindparam, delete, func, insert, select, text, update
+from sqlalchemy.dialects.sqlite import insert as upsert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, selectinload
+
+from .catalogue import found, silent
+from .market import Address, Area, Buyer, Order, OrderLine, Product, Stall, Voucher
+from .models import Genre, Show, Ticket, show_genre
+
+PRODUCTS = Product.__table__
+
+
+def _names(count: int = 5) -> Iterator[str]:
+    return (f"Genre {number}" for number in range(count))
+
+
+# --------------------------------------------------------------------- one at a time
+
+
+@found(write_loop="INSERT genre")
+def core_insert_per_row(session: Session) -> None:
+    for name in _names():
+        session.execute(insert(Genre.__table__), {"name": name})
+
+
+@found(write_loop="INSERT genre")
+def text_insert_per_row(session: Session) -> None:
+    for name in _names():
+        session.execute(text("INSERT INTO genre (name) VALUES (:name)"), {"name": name})
+
+
+@found(write_loop="INSERT genre")
+def driver_insert_per_row(session: Session) -> None:
+    connection = session.connection()
+    for name in _names():
+        connection.exec_driver_sql("INSERT INTO genre (name) VALUES (?)", (name,))
+
+
+@found(write_loop="INSERT genre")
+def upsert_per_row(session: Session) -> None:
+    for name in _names():
+        session.execute(upsert(Genre).values(name=name).on_conflict_do_nothing())
+
+
+@found(write_loop="UPDATE product")
+def price_raised_row_by_row(session: Session) -> None:
+    for number in range(1, 6):
+        session.execute(
+            update(PRODUCTS).where(PRODUCTS.c.id == number).values(amount=PRODUCTS.c.amount + 1)
+        )
+
+
+@found(write_loop="DELETE order_line")
+def lines_deleted_by_order(session: Session) -> None:
+    for number in range(1, 5):
+        session.execute(delete(OrderLine).where(OrderLine.order_id == number))
+
+
+@found(write_loop="INSERT show_genre")
+def link_table_filled_row_by_row(session: Session) -> None:
+    genre = session.scalars(select(Genre).where(Genre.name == "mime")).one()
+    for number in range(1, 6):
+        session.execute(insert(show_genre).values(show_id=number, genre_id=genre.id))
+
+
+@found(write_loop="INSERT genre")
+def committed_one_by_one(session: Session) -> None:
+    for name in _names():
+        session.add(Genre(name=name))
+        session.commit()
+
+
+@found(repeated_statement="FROM product WHERE product.id = :", write_loop="UPDATE product")
+def read_changed_and_flushed_one_by_one(session: Session) -> None:
+    for number in range(1, 6):
+        product = session.get(Product, number)
+        assert product is not None
+        product.amount += 1
+        session.flush()
+
+
+@found(write_loop="UPDATE ticket")
+def helper_that_flushes(session: Session) -> None:
+    def rename(ticket: Ticket) -> None:
+        ticket.holder = "Ana"
+        session.flush()
+
+    for ticket in session.scalars(select(Ticket).limit(5)).all():
+        rename(ticket)
+
+
+# ------------------------------------------------------------------ all of them at once
+
+
+@silent
+def core_insert_of_a_list(session: Session) -> None:
+    session.connection().execute(insert(Genre.__table__), [{"name": name} for name in _names()])
+
+
+@silent
+def text_insert_of_a_list(session: Session) -> None:
+    query = text("INSERT INTO genre (name) VALUES (:name)")
+    session.execute(query, [{"name": name} for name in _names()])
+
+
+@silent
+def upsert_of_a_list(session: Session) -> None:
+    rows = [{"name": name} for name in ("opera", "mime", "dance", "jazz")]
+    session.execute(upsert(Genre).values(rows).on_conflict_do_nothing())
+
+
+@silent
+def price_raised_for_all(session: Session) -> None:
+    session.execute(update(Product).values(amount=Product.amount + 1))
+
+
+@silent
+def prices_from_a_list(session: Session) -> None:
+    prices = [{"number": number, "new": number * 2} for number in range(1, 6)]
+    one = update(PRODUCTS).where(PRODUCTS.c.id == bindparam("number"))
+    session.connection().execute(one.values(amount=bindparam("new")), prices)
+
+
+@silent
+def tickets_of_one_show_deleted(session: Session) -> None:
+    session.execute(delete(Ticket).where(Ticket.show_id == 1))
+
+
+@silent
+def order_deleted_with_all_it_has(session: Session) -> None:
+    everything = selectinload(Order.lines), selectinload(Order.voucher)
+    order = session.scalars(select(Order).where(Order.id == 1).options(*everything)).one()
+    if order.voucher is not None:
+        session.delete(order.voucher)
+    session.delete(order)
+    session.flush()
+
+
+@silent
+def lists_added_in_parts(session: Session) -> None:
+    names = list(_names(30))
+    for start in range(0, len(names), 10):
+        session.add_all(Genre(name=name) for name in names[start : start + 10])
+        session.flush()
+
+
+@silent
+def saved_the_quick_way(session: Session) -> None:
+    session.bulk_save_objects([Genre(name=name) for name in _names()])
+    session.bulk_insert_mappings(Genre, [{"name": f"More {name}"} for name in _names()])
+
+
+@silent
+def a_whole_tree_in_one_flush(session: Session) -> None:
+    area = Area(name="New")
+    area.stalls = [
+        Stall(kind="stall", name=f"New {number}", products=[Product(name=f"P{number}", amount=1)])
+        for number in range(5)
+    ]
+    for stall in area.stalls:
+        for product in stall.products:
+            product.currency, product.photo, product.manual = "EUR", b"", ""
+    session.add(area)
+    session.flush()
+
+
+@silent
+def genres_replaced_on_one_show(session: Session) -> None:
+    show = session.scalars(select(Show).where(Show.id == 1)).one()
+    show.genres = list(session.scalars(select(Genre).where(Genre.name.in_(["mime", "opera"]))))
+    session.flush()
+
+
+@silent
+def order_of_a_new_buyer(session: Session) -> None:
+    """A few kinds of row that depend on each other, one of each."""
+    home = Address("5 Main Street")
+    session.add(home)
+    session.flush()
+    buyer = Buyer("New", bills_go_to=home, parcels_go_to=home)
+    session.add(buyer)
+    session.flush()
+    order = Order(stall_id=1, buyer=buyer)
+    session.add(order)
+    session.flush()
+    session.add(Voucher(code="New", order=order))
+    session.flush()
+
+
+@silent
+def read_then_changed_all_together(session: Session) -> None:
+    for product in session.scalars(select(Product).where(Product.id.in_(range(1, 6)))):
+        product.amount += 1
+    session.flush()
+
+
+@silent
+def each_row_in_a_savepoint(session: Session) -> int:
+    """A row that is refused must not take the others with it. That needs a
+    statement each."""
+    refused = 0
+    for name in ("jazz", "opera", "dance", "mime", "farce"):
+        try:
+            with session.begin_nested():
+                session.add(Genre(name=name))
+        except IntegrityError:
+            refused += 1
+    return refused
+
+
+@silent
+def moved_with_an_update_from_a_query(session: Session) -> None:
+    newest = select(func.max(Order.id)).scalar_subquery()
+    session.execute(update(Order).where(Order.id == newest).values(state="sent"))
+
+
+@silent
+def two_updates_of_different_things(session: Session) -> None:
+    session.execute(update(Product).where(Product.id == 1).values(amount=1))
+    session.execute(update(Stall).where(Stall.id == 1).values(name="Soup"))
+    session.execute(update(Order).where(Order.id == 1).values(state="paid"))

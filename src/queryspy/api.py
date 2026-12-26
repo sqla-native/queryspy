@@ -17,12 +17,14 @@ from ._kinds import (
     CARTESIAN_LOAD,
     MISSING_INDEX,
     N_PLUS_ONE_KINDS,
+    UNUSED_COLUMN,
     UNUSED_EAGER_LOAD,
     WRITE_LOOP,
     requested_kinds,
 )
-from ._recorder import Recorder, _resolve_session, pop_ignore, push_ignore, start, stop
+from ._recorder import Recorder, _resolve_session, start, stop
 from ._report import render_findings, render_statements, render_timing
+from ._windows import pop_ignore, push_ignore
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -78,11 +80,16 @@ class UnusedEagerLoadError(QuerySpyError):
     """A query loaded a relationship that nothing read."""
 
 
+class UnusedColumnError(QuerySpyError):
+    """Queries loaded a large column that nothing read."""
+
+
 _ERRORS = {
     CARTESIAN_LOAD: CartesianLoadError,
     BLOCKING_QUERY: BlockingQueryError,
     MISSING_INDEX: MissingIndexError,
     UNUSED_EAGER_LOAD: UnusedEagerLoadError,
+    UNUSED_COLUMN: UnusedColumnError,
     CALL_IN_TRANSACTION: CallInTransactionError,
 }
 
@@ -121,9 +128,9 @@ def record(
 
     ``kinds`` names what to report besides an N+1, with the names that
     ``queryspy_fail_on`` takes: ``write_loop``, ``cartesian_load``,
-    ``blocking_query``, ``missing_index``, ``unused_eager_load`` and
-    ``call_in_transaction``. The last two replace parts of other libraries for the
-    length of the block: how SQLAlchemy reads a relationship, and how the HTTP
+    ``blocking_query``, ``missing_index``, ``unused_eager_load``,
+    ``unused_column`` and ``call_in_transaction``. The last three replace parts of other
+    libraries for the length of the block: how SQLAlchemy reads an attribute, and how the HTTP
     clients send a request. The others need a window that is not narrowed to a
     session. ``external_calls=True``,
     ``write_loops=True`` and ``cartesian_loads=True`` are the older way to ask for

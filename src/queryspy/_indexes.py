@@ -30,6 +30,8 @@ from sqlalchemy.sql.elements import BinaryExpression, BindParameter, BooleanClau
 from sqlalchemy.sql.schema import UniqueConstraint
 from sqlalchemy.sql.selectable import Alias
 
+from ._internals import is_known, limit_of, order_by_of
+
 __all__ = ["unindexed_filter"]
 
 _Columns = list[Column[Any]]
@@ -87,12 +89,15 @@ def _filters(compiled: Any) -> list[Any]:
     ]
 
 
-def _sorted_by(compiled: Any) -> _Columns:
-    """The columns a statement sorts by, when it stops after some rows."""
-    statement = compiled.statement
-    if getattr(statement, "_limit_clause", None) is None:
+def _sorted_by(statement: Any) -> _Columns | None:
+    """The columns a statement sorts by, when it stops after some rows, or ``None``
+    when SQLAlchemy does not say."""
+    limit, order = limit_of(statement), order_by_of(statement)
+    if not is_known(limit, order):
+        return None
+    if limit is None:
         return []
-    return [column for clause in statement._order_by_clauses for column in _columns_in(clause)]
+    return [column for clause in order for column in _columns_in(clause)]
 
 
 def _looked_up(condition: Any) -> Column[Any] | None:
@@ -127,12 +132,23 @@ def _starts_an_index(column: Column[Any]) -> bool:
     return any(column is start for start in starts)
 
 
+def _kinds_of_rows(statement: Any) -> frozenset[Any]:
+    """The columns that say which class a row is of. SQLAlchemy filters by them on
+    its own, and there are too few kinds for an index to be of use."""
+    described = getattr(statement, "column_descriptions", ())
+    mappers = [inspect(each["entity"]).mapper for each in described if each.get("entity")]
+    return frozenset(mapper.polymorphic_on for mapper in mappers)
+
+
 def _without_an_index(compiled: Any) -> _Columns:
     conditions = [condition for condition in _filters(compiled) if not _joins(condition)]
     mentioned = [column for condition in conditions for column in _columns_in(condition)]
-    if any(map(_starts_an_index, [*mentioned, *_sorted_by(compiled)])):
+    sorted_by = _sorted_by(compiled.statement)
+    if sorted_by is None or any(map(_starts_an_index, [*mentioned, *sorted_by])):
         return []
+    kinds = _kinds_of_rows(compiled.statement)
     looked_up = [column for column in map(_looked_up, conditions) if column is not None]
+    looked_up = [column for column in looked_up if column not in kinds]
     return [column for column in dict.fromkeys(looked_up) if column.table is looked_up[0].table]
 
 

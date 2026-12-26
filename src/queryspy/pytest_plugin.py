@@ -22,6 +22,7 @@ from types import CodeType
 from typing import Any
 
 import pytest
+import sqlalchemy
 
 from . import __version__
 from ._baseline import BaselineEntry
@@ -31,14 +32,17 @@ from ._baseline import save as save_baseline
 from ._baseline import split as split_baseline
 from ._baseline import stale as stale_entries
 from ._detect import DEFAULT_THRESHOLD, Finding
-from ._eager import uses
 from ._frames import AppFrame
-from ._kinds import KINDS, N_PLUS_ONE_KINDS, UNUSED_EAGER_LOAD, parse_kinds
+from ._internals import lost_parts, note_lost
+from ._kinds import KINDS, N_PLUS_ONE_KINDS, SUITE_KINDS, parse_kinds
+from ._loads import uses
 from ._recorder import Recorder
 from ._report import render_findings, render_statements
 from ._serialize import to_json, to_sarif
 from ._steps import TestSteps
 from ._suite import Note, is_whole_suite, judge, notes_from
+from ._unittest import has_a_context_of_its_own, leave_out_the_set_up
+from ._windows import adopting_threads
 from .api import QueryCountError, error_for, record
 
 __all__ = ["queryspy"]
@@ -53,6 +57,7 @@ _DESELECTED: pytest.StashKey[bool] = pytest.StashKey()
 _IS_TEST_FILE: pytest.StashKey[Callable[[str], bool]] = pytest.StashKey()
 _WORKER_NOTES_KEY = "queryspy_notes"
 _WORKER_DESELECTED_KEY = "queryspy_deselected"
+_WORKER_PARTS_KEY = "queryspy_lost_parts"
 _WORKER_OUTPUT_KEY = "queryspy_findings"
 """Where an xdist worker hands its findings to the controller, in
 ``config.workeroutput``; xdist ships that dict back when the worker finishes."""
@@ -185,7 +190,7 @@ class _Policy:
     watched: frozenset[str]
     """The kinds that are only recorded when they are asked for by name."""
     takes_notes: bool
-    """Whether the whole run is judged on what became of its eager loads."""
+    """Whether the whole run is judged on what became of what its queries loaded."""
     collect: bool
     """Record even when nothing is enforced, because a report or a baseline
     needs the full picture: an entry nobody looked for is not a fixed one."""
@@ -223,9 +228,9 @@ def _resolve_policy(item: pytest.Item) -> _Policy:
     threshold = DEFAULT_THRESHOLD
     # Watched even in a test exempted from it, or its baseline entries go stale.
     watched = fail_on - _N_PLUS_ONE
-    takes_notes = UNUSED_EAGER_LOAD in watched
-    # One test cannot tell that an eager load is unused, unless it says it can.
-    fail_on -= {UNUSED_EAGER_LOAD}
+    takes_notes = not SUITE_KINDS.isdisjoint(watched)
+    # One test cannot tell that nothing reads what it loads, unless it says it can.
+    fail_on -= SUITE_KINDS
 
     marker = item.get_closest_marker(_MARKER)
     if marker is not None:
@@ -320,6 +325,8 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
     if not policy.active:
         return (yield)
 
+    case = getattr(item, "instance", None)
+    leave_out_the_set_up(case)
     with (
         record(
             capture_stacks=policy.capture_stacks,
@@ -327,6 +334,7 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
             orm_only=policy.orm_only,
             kinds=policy.watched,
         ) as recorder,
+        adopting_threads(recorder, and_this_one=has_a_context_of_its_own(case)),
         _follow(recorder, item),
     ):
         result = yield
@@ -334,8 +342,8 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
     root = str(item.config.rootpath)
     found = recorder.findings(threshold=policy.threshold)
     if policy.takes_notes:
-        found = [finding for finding in found if finding.kind != UNUSED_EAGER_LOAD]
-        _notes(item.config).extend(notes_from(uses(recorder.eager_loads), item.nodeid))
+        found = [finding for finding in found if finding.kind not in SUITE_KINDS]
+        _notes(item.config).extend(notes_from(uses(recorder.loads), item.nodeid))
     if policy.collect:
         _collected(item.config).extend(replace(finding, origin=item.nodeid) for finding in found)
     _enforce(recorder, policy, item.config.stash.get(_BASELINE, None), root)
@@ -387,7 +395,7 @@ def _handle_baseline(
 
     known = session.config.stash[_BASELINE]
     if not judged:
-        known = {entry for entry in known if entry.kind != UNUSED_EAGER_LOAD}
+        known = {entry for entry in known if entry.kind not in SUITE_KINDS}
     gone = stale_entries(known, findings, root=root)
     if not gone:
         return
@@ -432,33 +440,49 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
             {"finding": _encode(note.finding), "used": note.used} for note in _notes(config)
         ]
         output[_WORKER_DESELECTED_KEY] = config.stash.get(_DESELECTED, False)
+        output[_WORKER_PARTS_KEY] = [part.name for part in lost_parts()]
         return
     root = str(config.rootpath)
-    lost = config.stash.get(_LOST_WORKERS, [])
     reporter = config.pluginmanager.get_plugin("terminalreporter")
-    if lost:
-        _note(
-            reporter,
-            f"queryspy: {'worker' if len(lost) == 1 else 'workers'} {', '.join(lost)} "
-            "stopped without reporting; findings from their tests are missing",
-        )
+    incomplete = _say_what_is_missing(config, reporter)
     judged = (
-        not lost
+        not incomplete
         and exitstatus == pytest.ExitCode.OK
         and is_whole_suite(config, deselected=config.stash.get(_DESELECTED, False))
     )
     if judged:
         _judge(session, findings, reporter, root)
     _write_report(session, findings, root)
-    if lost:
+    if incomplete:
         if _baseline_path(config) is not None:
             _note(reporter, "queryspy: baseline left unchanged because the run is incomplete")
         return
     _handle_baseline(session, findings, root, exitstatus, judged=judged)
 
 
+def _say_what_is_missing(config: pytest.Config, reporter: Any) -> bool:
+    """Whether some of the findings cannot have been seen, after saying why."""
+    workers = config.stash.get(_LOST_WORKERS, [])
+    if workers:
+        _note(
+            reporter,
+            f"queryspy: {'worker' if len(workers) == 1 else 'workers'} {', '.join(workers)} "
+            "stopped without reporting; findings from their tests are missing",
+        )
+    parts = lost_parts()
+    if parts:
+        _note(
+            reporter,
+            f"\n\nqueryspy does not fully support SQLAlchemy {sqlalchemy.__version__}. "
+            "What it can no longer read:",
+        )
+    for part in parts:
+        _note(reporter, f"  - {part.name}: {part.without_it}")
+    return bool(workers or parts)
+
+
 def _judge(session: pytest.Session, findings: list[Finding], reporter: Any, root: str) -> None:
-    """Report the eager loads that no test read, and fail the run for them."""
+    """Report what is loaded and no test reads, and fail the run for them."""
     unread = judge(_notes(session.config))
     findings.extend(unread)
     if session.config.getoption("--queryspy-baseline-update"):
@@ -495,6 +519,7 @@ def pytest_testnodedown(node: Any, error: object) -> None:
     _notes(config).extend(
         Note(_decode(note["finding"]), note["used"]) for note in output.get(_WORKER_NOTES_KEY, ())
     )
+    note_lost(output.get(_WORKER_PARTS_KEY, ()))
     if output.get(_WORKER_DESELECTED_KEY):
         config.stash[_DESELECTED] = True
     # Workers finish in whatever order they finish; keep the report stable.

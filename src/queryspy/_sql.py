@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._internals import cache_key
+
 __all__ = ["render"]
 
 _MAX_SHAPES = 512
@@ -21,17 +23,10 @@ def _compile(statement: Any) -> str:
     return " ".join(str(statement).split())
 
 
-def _shape(statement: Any) -> Any:
-    """The statement's cache key, or ``None`` for one SQLAlchemy cannot cache
-    and for a plain string, which is its own text."""
-    generate = getattr(statement, "_generate_cache_key", None)
-    key = None if generate is None else generate()
-    return None if key is None else key.key
-
-
 def render(statement: Any) -> str:
     """The statement as a template on one line. Bound values stay placeholders."""
-    shape = _shape(statement)
+    # A plain string is its own text.
+    shape = None if isinstance(statement, str) else cache_key(statement)
     if shape is None:
         return _compile(statement)
     sql = _rendered.get(shape)

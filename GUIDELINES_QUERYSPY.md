@@ -16,36 +16,46 @@ why it rotted, and it is the first rule below.
 
 ### 1. Architecture assumptions (never break these)
 
-- **Public SQLAlchemy event API first. SQLAlchemy is patched in one module, for
-  one kind of finding, while it is asked for.** Detection is built on
+- **Public SQLAlchemy event API first. SQLAlchemy is patched in one module, to
+  learn that an attribute was read, while a kind that needs it is asked for.** Detection is built on
   `do_orm_execute` / `before_cursor_execute`, both documented, both stable. The
   predecessor patched the ORM for everything, and stopped working with the next
   version of it. If a feature seems to need a patch, look for the event first.
 
-  **`unused_eager_load` is the exception** (`_eager.py`). No event says that an
-  attribute was read, which was measured (section 3). A patch there is held to
-  these terms, and a second one needs an amendment here with a measurement of
-  its own:
+  **`unused_eager_load` and `unused_column` are the exception** (`_reads.py`). No
+  event says that an attribute was read, which was measured (section 3). A patch
+  there is held to these terms, and one for anything else needs an amendment here
+  with a measurement of its own:
 
-  - nothing is patched unless a window names the kind, and no other kind may
-    depend on it
-  - only what a query eager-loaded is touched: the class of that relationship's
-    descriptor is switched to a subclass, and `InstanceState.attrs` is wrapped
+  - nothing is patched unless a window names one of the two kinds, and no other
+    kind may depend on it
+  - only what a query brought is touched: the class of the descriptor of an
+    eager-loaded relationship, or of a column whose type can be large, is switched
+    to a subclass, and `InstanceState.attrs` is wrapped. Measured for columns: about
+    2 µs more to load an object, 205 ns instead of 51 to read a watched one, and
+    nothing for the others
+  - `vars` is replaced in `fastapi.encoders`, if it was imported: an endpoint
+    without a response model reads objects with it, past every descriptor
   - the last window to close puts everything back, after an error too, and
     `listeners_installed()` covers it
   - anything not recognised counts as read, so a change in SQLAlchemy makes the
     check say less and never more
   - SQL and cache keys stay identical, on the oldest and the newest SQLAlchemy
 
-  **Reading an attribute is allowed where its absence only makes queryspy say less
-  or cost more.** Six places read an attribute
-  SQLAlchemy does not document: a statement's cache key (`_sql.py`), its limit and
-  offset (`_batches.py`), the rows of a multi-row `VALUES` (`_writes.py`), the
-  object being refreshed (`_recorder.py`), the relationships a compiled query
-  joined (`_cartesian.py`) and the loader options and the path of a query that is
-  being fetched (`_eager.py`). Each must work on the oldest and the newest supported
-  SQLAlchemy, and must fall back to the behaviour without it when the attribute is
-  missing. A seventh needs a line here.
+  **Every part SQLAlchemy does not document is read in one module, `_internals.py`,
+  and has a default.** Reading more of them to make a check better is fine. Each one:
+
+  - is a function there, with what it falls back to and what that costs the findings.
+    No other module reads an undocumented attribute
+  - has a default that makes queryspy say less, never more. `UNKNOWN` is for where
+    `None` already means that there is nothing
+  - is logged the first time it is missing, and named at the end of a pytest run, which
+    then leaves the baseline alone. A gate that quietly stopped looking is worse than none
+  - has a test in `tests/test_internals.py` that says what it means today, and is taken
+    away there from under the whole festival application: nothing may break, and nothing
+    may be reported that was not before
+  - works on the oldest and the newest SQLAlchemy. CI also tries the development branch
+    every week, so a change is known before it is released
 
 - **HTTP clients are the one thing queryspy wraps** (`_clients.py`), only for
   `call_in_transaction`, only while a window asks for it, and one documented

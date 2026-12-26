@@ -24,7 +24,7 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import ForeignKey, String, create_engine, delete, select, text, update
+from sqlalchemy import JSON, ForeignKey, String, Text, create_engine, delete, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncAttrs, AsyncSession, create_async_engine
@@ -68,6 +68,15 @@ class Note(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("queryspy_user.id"))
+
+
+class Article(Base):
+    __tablename__ = "queryspy_article"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(50))
+    body: Mapped[str] = mapped_column(Text)
+    extra: Mapped[dict[str, Any]] = mapped_column(JSON)
 
 
 BACKENDS = [
@@ -622,3 +631,33 @@ async def test_an_eager_load_through_an_async_driver(
     await async_engine.dispose()
     unread = [finding.label for finding in recorder.findings()]
     assert unread == ([] if read else ["User.addresses"])
+
+
+def _articles() -> list[Article]:
+    return [Article(title=f"a{n}", body="long " * 100, extra={"n": n}) for n in range(3)]
+
+
+@pytest.mark.parametrize("read", [True, False])
+def test_large_columns_that_are_read_or_not(session: Session, read: bool) -> None:
+    session.add_all(_articles())
+    session.commit()
+    with record(kinds="unused_column") as recorder:
+        for article in session.scalars(select(Article)):
+            assert article.title
+            assert not read or (article.body and "n" in article.extra)
+    unread = {finding.label for finding in recorder.findings()}
+    assert unread == (set() if read else {"Article.body", "Article.extra"})
+
+
+@pytest.mark.asyncio
+async def test_large_columns_through_an_async_driver(
+    session: Session, backend: tuple[str, str, str]
+) -> None:
+    session.add_all(_articles())
+    session.commit()
+    async_engine = create_async_engine(_url(backend[2]))
+    with record(kinds="unused_column") as recorder:
+        async with AsyncSession(async_engine) as own:
+            assert [article.body for article in await own.scalars(select(Article))]
+    await async_engine.dispose()
+    assert [finding.label for finding in recorder.findings()] == ["Article.extra"]

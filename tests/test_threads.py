@@ -1,0 +1,169 @@
+"""Queries sent from a thread that no context was copied into."""
+
+from __future__ import annotations
+
+import contextvars
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+import pytest
+
+from queryspy import ignore, record
+from queryspy._windows import adopting_threads, is_ignoring, windows
+
+from .test_plugin import make_shop
+
+
+def _in_a_thread(work: Callable[[], Any]) -> Any:
+    with ThreadPoolExecutor(1) as pool:
+        return pool.submit(work).result()
+
+
+def test_a_window_does_not_reach_into_threads_by_itself() -> None:
+    """In a server, nobody can say whose request a thread works for."""
+    with record() as window:
+        assert windows() == (window,)
+        assert _in_a_thread(windows) == ()
+
+
+def test_a_window_that_adopts_them() -> None:
+    with record() as window:
+        with adopting_threads(window):
+            assert _in_a_thread(windows) == (window,)
+            assert _in_a_thread(lambda: _in_a_thread(windows)) == (window,)
+        assert _in_a_thread(windows) == ()
+
+
+def test_a_thread_that_was_there_first_is_nobody_s() -> None:
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(int).result()
+        with record() as window, adopting_threads(window):
+            assert pool.submit(windows).result() == ()
+            assert _in_a_thread(windows) == (window,)
+
+
+def test_a_thread_left_over_is_not_taken_in_by_the_next_window() -> None:
+    with ThreadPoolExecutor(1) as pool:
+        with record() as first, adopting_threads(first):
+            assert pool.submit(windows).result() == (first,)
+        with record() as second, adopting_threads(second):
+            assert pool.submit(windows).result() == ()
+
+
+def test_a_context_that_is_older_than_the_window_is_nobody_s() -> None:
+    """Such as that of a task that polls for as long as the session lasts."""
+    older = contextvars.copy_context()
+    with record() as window:
+        with adopting_threads(window):
+            assert older.run(windows) == ()
+        with adopting_threads(window, and_this_one=True):
+            assert older.run(windows) == (window,)
+            assert windows() == (window,)
+
+
+def test_the_innermost_adopts() -> None:
+    with (
+        record() as outer,
+        adopting_threads(outer),
+        record() as inner,
+        adopting_threads(inner),
+    ):
+        assert _in_a_thread(windows) == (inner,)
+
+
+def test_a_thread_with_a_window_of_its_own_keeps_to_it() -> None:
+    def work() -> bool:
+        with record() as own:
+            return windows() == (own,)
+
+    with record() as window, adopting_threads(window):
+        assert _in_a_thread(work)
+
+
+def test_ignoring_reaches_the_threads_of_the_window() -> None:
+    with record() as window, adopting_threads(window):
+        assert not _in_a_thread(is_ignoring)
+        with ignore():
+            assert _in_a_thread(is_ignoring)
+            with ignore():
+                assert _in_a_thread(is_ignoring)
+            assert _in_a_thread(is_ignoring)
+        assert not _in_a_thread(is_ignoring)
+
+
+def test_ignoring_in_a_thread_stays_there() -> None:
+    entered, leave = threading.Event(), threading.Event()
+
+    def ignoring() -> bool:
+        with ignore():
+            entered.set()
+            leave.wait(5)
+            return is_ignoring()
+
+    with record() as window, adopting_threads(window), ThreadPoolExecutor(2) as pool:
+        first = pool.submit(ignoring)
+        assert entered.wait(5)
+        assert not pool.submit(is_ignoring).result()
+        assert not is_ignoring()
+        leave.set()
+        assert first.result()
+
+
+def test_without_any_window_nothing_is_ignored_for_threads() -> None:
+    with ignore():
+        assert is_ignoring()
+        assert not _in_a_thread(is_ignoring)
+
+
+# ------------------------------------------------------------------------ in the plugin
+
+
+THREADED = """
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from shop import *
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+POOL = ThreadPoolExecutor(1)
+
+
+@pytest.fixture
+def bind():
+    engine = create_engine(
+        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
+    )
+    Base.metadata.create_all(engine)
+    return engine
+
+
+def names(bind):
+    def name(number):
+        with Session(bind) as own:
+            return own.scalar(select(User.name).where(User.id == number))
+
+    # One, because they share a connection, which takes no two at once.
+    with ThreadPoolExecutor(1) as pool:
+        return list(pool.map(name, range(4)))
+
+
+def test_loop(bind):
+    names(bind)
+
+
+@pytest.mark.queryspy(max_queries=3, allow_n_plus_one=True)
+def test_budget(bind):
+    names(bind)
+"""
+
+
+def test_a_test_owns_the_threads_it_starts(pytester: pytest.Pytester) -> None:
+    make_shop(pytester)
+    pytester.makepyfile(THREADED)
+    result = pytester.runpytest_subprocess("-p", "no:asyncio", "--queryspy-strict")
+    result.assert_outcomes(failed=2)
+    result.stdout.fnmatch_lines(["*4 identical queries*", "*expected at most 3 queries, got 4*"])

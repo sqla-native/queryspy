@@ -85,6 +85,19 @@ class Order(Base):
     customer: Mapped[Customer] = relationship(back_populates="orders")
 
 
+class Payment(Base):
+    __tablename__ = "payment"
+    __mapper_args__ = {"polymorphic_on": "method"}  # noqa: RUF012
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    method: Mapped[str] = mapped_column(String(50))
+    place: Mapped[str] = mapped_column(String(50), default="")
+
+
+class Cash(Payment):
+    __mapper_args__ = {"polymorphic_identity": "cash"}  # noqa: RUF012
+
+
 class Tag(Base):
     __tablename__ = "tag"
 
@@ -170,6 +183,7 @@ derived = select(Order.number.label("n")).subquery()
             select(Order).options(with_loader_criteria(Order, Order.number == 1)),
             "order.number",
         ),
+        (select(Cash).where(Cash.place == "here"), "payment.place"),
         (update(Order).where(Order.number == 1).values(note="x"), "order.number"),
         (delete(Order).where(Order.number == 1), "order.number"),
         (
@@ -216,6 +230,10 @@ def test_a_lookup_without_an_index(engine: Engine, statement: Any, label: str | 
         # Too few values for an index to help.
         select(Customer).where(Customer.active == True),  # noqa: E712
         select(Order).where(Order.state == State.NEW),
+        # SQLAlchemy asks for the class of its own accord.
+        select(Cash),
+        select(Cash.place),
+        select(aliased(Cash)),
         # What it means is not known here.
         text("SELECT * FROM customer WHERE email = 'a'"),
         union(select(Order.id).where(Order.number == 1), select(Order.id)),

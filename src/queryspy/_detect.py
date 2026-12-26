@@ -25,8 +25,9 @@ query that joins two collections side by side.
 The others are different problems, and one of each is enough to report:
 ``call_in_transaction``, a call to the outside world made while a transaction was
 open, ``blocking_query``, a query that stops the event loop, ``missing_index``, a
-lookup that reads a whole table, and ``unused_eager_load``. They are recorded only
-on request, and ``n_plus_one`` never means them.
+lookup that reads a whole table, and ``unused_eager_load`` and ``unused_column``,
+what a query loads and nothing reads. They are recorded only on request, and
+``n_plus_one`` never means them.
 """
 
 from __future__ import annotations
@@ -38,8 +39,9 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from ._batches import is_batched
-from ._eager import EagerLoad, EagerUse, uses
-from ._kinds import CALL_IN_TRANSACTION, CARTESIAN_LOAD, KINDS, UNUSED_EAGER_LOAD, WRITE_LOOP
+from ._kinds import CALL_IN_TRANSACTION, CARTESIAN_LOAD, KINDS, WRITE_LOOP
+from ._loads import Use, uses
+from ._reads import Load
 from ._sql import render
 from ._writes import describe, writes_on_purpose
 
@@ -180,13 +182,14 @@ def _collect(
 
     findings: list[Finding] = []
     for label, steps in grouped.items():
-        repeated = [
+        groups = [
             indices
             for step, indices in steps.items()
-            if len(indices) >= threshold
-            and not asked_for(step)
-            and not is_deliberate([records[i] for i in indices])
+            if len(indices) >= threshold and not asked_for(step)
         ]
+        excused = [group for group in groups if is_deliberate([records[i] for i in group])]
+        claimed.update(*excused)
+        repeated = [group for group in groups if group not in excused]
         if not repeated:
             continue
         findings.append(_build(kind, label, [records[i] for i in max(repeated, key=len)]))
@@ -204,6 +207,14 @@ def _column_key(record: QueryRecord) -> str | None:
     if not record.is_column_load:
         return None
     return record.entity or record.sql
+
+
+def _once_for_one_parent(group: list[QueryRecord]) -> bool:
+    """Whether SQLAlchemy looked twice at one relationship of one object. It does
+    when a new object is tied to its only counterpart: once for the one it takes
+    the place of, and once more when that is flushed."""
+    parents = [record.parent for record in group]
+    return len(parents) == 2 and None is not parents[0] == parents[1]
 
 
 def _pages_or_chunks(group: list[QueryRecord]) -> bool:
@@ -236,7 +247,15 @@ def detect(
     everything = list(range(len(records)))
 
     findings = _collect(
-        records, everything, "lazy_load", _lazy_key, threshold, claimed, by_step, asked_for
+        records,
+        everything,
+        "lazy_load",
+        _lazy_key,
+        threshold,
+        claimed,
+        by_step,
+        asked_for,
+        _once_for_one_parent,
     )
     findings += _collect(
         records, everything, "column_load", _column_key, threshold, claimed, by_step, asked_for
@@ -299,16 +318,16 @@ def detect_events(records: Iterable[EventRecord]) -> list[Finding]:
     return [finding for kind in KINDS for finding in _by_place(kind, kinds[kind])]
 
 
-def detect_unused(loads: Iterable[EagerLoad]) -> list[Finding]:
-    """One finding per relationship and place that loaded it for nothing."""
+def detect_unused(loads: Iterable[Load]) -> list[Finding]:
+    """One finding per thing and place that loaded it for nothing."""
     return [unused(use) for use in uses(loads) if not use.used]
 
 
-def unused(use: EagerUse) -> Finding:
+def unused(use: Use) -> Finding:
     """What to report about ``use``. The statement is only written out where
     there is something to report."""
     return Finding(
-        kind=UNUSED_EAGER_LOAD,
+        kind=use.kind,
         label=use.label,
         count=use.count,
         sql="" if use.used else render(use.statement),

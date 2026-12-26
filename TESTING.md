@@ -41,7 +41,7 @@ Run `--all` before any PR touching `_recorder.py`, `_detect.py` or `_frames.py`.
 ## 1-3. The default run
 
 ```bash
-coverage run -m pytest && coverage report   # 100% branch, enforced
+coverage run -m pytest -n 4 --dist loadgroup && coverage combine && coverage report  # 100% branch, enforced
 ruff check . && ruff format --check .
 mypy
 complexipy src/queryspy --max-complexity-allowed 15
@@ -145,7 +145,7 @@ assertion would notice if the line changed. Mutation testing is the only layer
 that answers that.
 
 ```bash
-mutmut run --max-children 2 "src.queryspy._detect.*"
+mutmut run --max-children 2 "queryspy._detect.*"
 mutmut results
 mutmut show <mutant>
 ```

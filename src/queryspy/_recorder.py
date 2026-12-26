@@ -38,9 +38,9 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakSet
 
 from sqlalchemy import Connection, Engine, TextClause, event, inspect
-from sqlalchemy.orm import ORMExecuteState, Session
+from sqlalchemy.orm import FromStatement, ORMExecuteState, Session
 
-from . import _clients, _eager, _writes
+from . import _clients, _loads, _writes
 from ._blocking import blocked_function
 from ._cartesian import joined_side_by_side
 from ._detect import (
@@ -55,16 +55,19 @@ from ._detect import (
 )
 from ._frames import AppFrame, application_codes, calling_frame, capture_app_frame, direct_caller
 from ._indexes import unindexed_filter
+from ._internals import UNKNOWN, refreshed_by, refreshed_object
 from ._kinds import (
     BLOCKING_QUERY,
     CALL_IN_TRANSACTION,
     CARTESIAN_LOAD,
     MISSING_INDEX,
-    UNUSED_EAGER_LOAD,
+    SUITE_KINDS,
     WRITE_LOOP,
 )
+from ._reads import Load
 from ._sql import render
 from ._transactions import OpenTransactions
+from ._windows import close_window, is_ignoring, nobody, open_window, windows
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -162,6 +165,9 @@ class QueryRecord:
     """The values passed next to the statement, if any. Compared by
     ``is_batched`` to tell paging from a loop, and never reported."""
 
+    parent: Any = field(default=None, repr=False)
+    """Which object a lazy load is for, by its identity in the database."""
+
     savepoint: int | None = None
     """Which savepoint a write ran in, if it ran in one."""
 
@@ -234,7 +240,7 @@ class Recorder:
     write_records: list[QueryRecord] = field(default_factory=list)
     cartesian_records: list[CartesianRecord] = field(default_factory=list)
     event_records: list[EventRecord] = field(default_factory=list)
-    eager_loads: list[_eager.EagerLoad] = field(default_factory=list)
+    loads: list[Load] = field(default_factory=list)
     test_loops: bool = False
     """Also report a repeat whose loop is in the test. Needs ``steps``."""
     transactions: OpenTransactions = field(default_factory=OpenTransactions, repr=False)
@@ -264,7 +270,7 @@ class Recorder:
             ),
             *detect_cartesian(self.cartesian_records),
             *detect_events(self.event_records),
-            *detect_unused(self.eager_loads),
+            *detect_unused(self.loads),
             *detect_calls(self.call_records),
         ]
 
@@ -305,39 +311,6 @@ def _resolve_session(session: Session | AsyncSession | None) -> Session | None:
     return session  # type: ignore[return-value]
 
 
-_active: ContextVar[tuple[Recorder, ...]] = ContextVar("queryspy_active", default=())
-"""Recorders collecting in the current context.
-
-A context variable rather than a module global, because a module global is
-correct for tests (one window at a time) and *wrong* for a concurrent server:
-interleaved requests would each record every other request's queries.
-
-`asyncio` copies the context when a task is created, so a window opened before
-`asyncio.gather` still sees the queries its tasks issue, while a window opened
-inside one request stays invisible to every other request. Measured: context
-variables do propagate across SQLAlchemy's greenlet bridge, so this holds for
-async lazy loads too, which run in a spawned greenlet.
-"""
-
-_ignore_depth: ContextVar[int] = ContextVar("queryspy_ignore_depth", default=0)
-"""How many nested ``ignore()`` blocks are open in this context.
-
-A depth rather than a flag so nesting composes, and a context variable for the
-same reason the active set is one: it has to follow the work, including across
-SQLAlchemy's greenlet bridge.
-"""
-
-
-def push_ignore() -> int:
-    token = _ignore_depth.get()
-    _ignore_depth.set(token + 1)
-    return token
-
-
-def pop_ignore(previous: int) -> None:
-    _ignore_depth.set(previous)
-
-
 # Listener *registration* is genuinely global, so it is refcounted separately
 # from the per-context recorder set. The lock covers threaded use, where two
 # threads may open their first window at the same moment.
@@ -345,8 +318,8 @@ _registration_lock = threading.Lock()
 _registration_depth = 0
 _calls_depth = 0
 """Windows that watch outside calls: those hooks exist only while one is open."""
-_eager_depth = 0
-"""Windows that look for unused eager loads, likewise."""
+_loads_depth = 0
+"""Windows that look for what is loaded for nothing, likewise."""
 
 
 def _describe_entity(state: ORMExecuteState) -> str | None:
@@ -377,6 +350,8 @@ def _describe_path(state: ORMExecuteState) -> tuple[str | None, bool | None]:
 
 
 def _is_text_read(statement: Any) -> bool:
+    if isinstance(statement, FromStatement):
+        statement = statement.element
     return isinstance(statement, TextClause) and _TEXT_READ.match(statement.text) is not None
 
 
@@ -411,16 +386,6 @@ def _on_flush(session: Session, flush_context: Any) -> None:
     _just_written.update(inspect(obj) for obj in written if classes[type(obj)] == 1)
 
 
-def _reloaded(state: ORMExecuteState) -> Any:
-    """The object whose missing columns this statement loads, or ``None``.
-
-    The same as ``is_column_load``, except that SQLAlchemy 2.0.13 does not say so
-    for the columns a subclass keeps in a table of its own.
-    """
-    options = state.execution_options.get("_sa_orm_load_options")
-    return getattr(options, "_refresh_state", None)
-
-
 def _reads_back_a_write(reloaded: Any) -> bool:
     """Whether this reload reads what the flush before it wrote.
 
@@ -439,12 +404,10 @@ def _is_refreshing(state: ORMExecuteState) -> bool:
 
     SQLAlchemy loads it for that one object the way it does a lazy load,
     ``lazy_loaded_from`` included, and no loader option would change that. The
-    execution it is part of says which object it refreshes. Measured on 2.0.13
-    and 2.1; where SQLAlchemy stops saying so, this is a lazy load again.
+    execution it is part of says which object it refreshes.
     """
-    outer = state.execution_options.get("sa_top_level_orm_context")
-    refreshed = getattr(getattr(outer, "load_options", None), "_refresh_state", None)
-    return refreshed is not None and refreshed is state.lazy_loaded_from
+    refreshed = refreshed_by(state)
+    return refreshed is UNKNOWN or (refreshed is not None and refreshed is state.lazy_loaded_from)
 
 
 def _plain_record(
@@ -459,7 +422,7 @@ def _plain_record(
         path=None,
         uselist=None,
         frame=frame,
-        ignored=_ignore_depth.get() > 0,
+        ignored=is_ignoring(),
         step=step,
         parameters=parameters,
     )
@@ -486,10 +449,11 @@ def _orm_record(
         path=path,
         uselist=uselist,
         frame=frame,
-        ignored=_ignore_depth.get() > 0,
+        ignored=is_ignoring(),
         step=step,
         is_eager_load=bool(state.is_relationship_load) and not is_lazy_load,
         parameters=state.parameters,
+        parent=state.lazy_loaded_from.identity_key if is_lazy_load else None,  # type: ignore[union-attr]
     )
 
 
@@ -509,10 +473,14 @@ def _is_part_of_a_bulk_write(state: ORMExecuteState) -> bool:
 def _on_orm_execute(state: ORMExecuteState) -> None:
     if _is_part_of_a_bulk_write(state):
         return
-    active = _active.get()
+    active = windows()
     if not active:
         return
-    reloaded = _reloaded(state)
+    reloaded = refreshed_object(state)
+    if reloaded is UNKNOWN:
+        if state.is_column_load:
+            return
+        reloaded = None
     is_select = bool(state.is_select) or reloaded is not None
     if not is_select and not _is_text_read(state.statement):
         return
@@ -546,7 +514,7 @@ def _on_direct_read(statement: Any, parameters: Any) -> None:
     """Record a read sent to a ``Connection``, if the application sent it."""
     # A recorder narrowed to one session wants that session's statements, and
     # a statement sent straight to a Connection belongs to no session.
-    listeners = [rec for rec in _active.get() if rec.session_filter is None and not rec.orm_only]
+    listeners = [rec for rec in windows() if rec.session_filter is None and not rec.orm_only]
     if not listeners:
         return
     direct, frame = direct_caller()
@@ -563,8 +531,8 @@ def _on_direct_read(statement: Any, parameters: Any) -> None:
 def _on_write(conn: Connection, statement: Any, parameters: Any, *, many: bool) -> None:
     """Record a write of one row, whether a flush, the session or a connection
     sent it: whichever it was, the loop to fix is in the application."""
-    listeners = [rec for rec in _active.get() if rec._wants(WRITE_LOOP)]
-    if not listeners or _ignore_depth.get() > 0 or not _writes.is_single_write(statement, many):
+    listeners = [rec for rec in windows() if rec._wants(WRITE_LOOP)]
+    if not listeners or is_ignoring() or not _writes.is_single_write(statement, many):
         return
     if _writes.is_repeated_in_flush(render(statement)):
         return
@@ -586,15 +554,12 @@ def _on_write(conn: Connection, statement: Any, parameters: Any, *, many: bool) 
 
 def _on_unindexed_filter(conn: Connection, compiled: Any, statement: str) -> None:
     """Record a lookup by columns that no index starts with."""
-    listeners = [rec for rec in _active.get() if rec._wants(MISSING_INDEX)]
-    if not listeners or _ignore_depth.get() > 0 or _asked_by_the_test(listeners):
+    listeners = [rec for rec in windows() if rec._wants(MISSING_INDEX)]
+    if not listeners or is_ignoring() or _asked_by_the_test(listeners):
         return
     # Finding out may query the database, which is not for the recorders to see.
-    token = _active.set(())
-    try:
+    with nobody():
         label = unindexed_filter(conn, compiled)
-    finally:
-        _active.reset(token)
     if label is not None:
         _add_event(listeners, MISSING_INDEX, label, statement)
 
@@ -614,8 +579,8 @@ def _asked_by_the_test(listeners: list[Recorder]) -> bool:
 
 def _on_compiled(compiled: Any, statement: str) -> None:
     """Record a query that joins two collections side by side."""
-    listeners = [rec for rec in _active.get() if rec._wants(CARTESIAN_LOAD)]
-    if not listeners or _ignore_depth.get() > 0:
+    listeners = [rec for rec in windows() if rec._wants(CARTESIAN_LOAD)]
+    if not listeners or is_ignoring():
         return
     label = joined_side_by_side(compiled)
     if label is None:
@@ -628,8 +593,8 @@ def _on_compiled(compiled: Any, statement: str) -> None:
 
 def _on_blocking_query(conn: Connection, statement: str) -> None:
     """Record a query that stops the event loop until the database answers."""
-    listeners = [rec for rec in _active.get() if rec._wants(BLOCKING_QUERY)]
-    if not listeners or _ignore_depth.get() > 0 or conn.dialect.is_async:
+    listeners = [rec for rec in windows() if rec._wants(BLOCKING_QUERY)]
+    if not listeners or is_ignoring() or conn.dialect.is_async:
         return
     steps = _steps_of(listeners)
     function = blocked_function(None if steps is None else steps.is_test_code)
@@ -662,7 +627,7 @@ def _on_cursor_execute(
     context: Any,
     executemany: bool,
 ) -> None:
-    active = _active.get()
+    active = windows()
     if not active:
         return
     compiled = getattr(context, "compiled", None)
@@ -702,12 +667,12 @@ def _on_cursor_execute_done(
         # The window opened after this statement began. Nothing to attribute.
         return
     elapsed_ms = (time.perf_counter() - started.pop()) * 1000
-    for recorder in _active.get():
+    for recorder in windows():
         recorder._observe(statement, elapsed_ms)
 
 
 def _watching() -> list[Recorder]:
-    return [rec for rec in _active.get() if CALL_IN_TRANSACTION in rec.kinds]
+    return [rec for rec in windows() if CALL_IN_TRANSACTION in rec.kinds]
 
 
 def _on_connection_begin(conn: Connection) -> None:
@@ -722,7 +687,7 @@ def _on_session_begin(session: Session, transaction: Any, connection: Connection
 
 def _on_external_call(method: str, host: str) -> None:
     watching = _watching()
-    if not watching or _ignore_depth.get() > 0:
+    if not watching or is_ignoring():
         return
     frame = calling_frame()
     if frame is None:
@@ -731,14 +696,14 @@ def _on_external_call(method: str, host: str) -> None:
         recorder._call(f"{method} {host}", frame)
 
 
-def _on_eager_query(state: ORMExecuteState) -> None:
-    """Follow the eager loads of a query that the application sends."""
-    if not state.is_select or state.is_relationship_load or _ignore_depth.get() > 0:
+def _on_loading_query(state: ORMExecuteState) -> None:
+    """Follow what is loaded by a query that the application sends."""
+    if not state.is_select or state.is_relationship_load or is_ignoring():
         return
     listeners = [
         rec
-        for rec in _active.get()
-        if UNUSED_EAGER_LOAD in rec.kinds and rec._accepts(state.session)
+        for rec in windows()
+        if not SUITE_KINDS.isdisjoint(rec.kinds) and rec._accepts(state.session)
     ]
     if not listeners:
         return
@@ -749,8 +714,8 @@ def _on_eager_query(state: ORMExecuteState) -> None:
     if frame is None:
         return
     wants_stacks = any(recorder.capture_stacks for recorder in listeners)
-    wanted_by = [recorder.eager_loads for recorder in listeners]
-    _eager.follow(state, _eager.Asked(frame if wants_stacks else None, wanted_by))
+    wanted_by = [(recorder.kinds, recorder.loads) for recorder in listeners]
+    _loads.follow(state, _loads.Asked(frame.filename, frame if wants_stacks else None, wanted_by))
 
 
 def _install_calls() -> None:
@@ -790,7 +755,7 @@ def _uninstall() -> None:
 
 def start(recorder: Recorder) -> None:
     """Begin a recording window, installing listeners if this is the first."""
-    global _registration_depth, _calls_depth, _eager_depth
+    global _registration_depth, _calls_depth, _loads_depth
     with _registration_lock:
         if _registration_depth == 0:
             _install()
@@ -801,12 +766,13 @@ def start(recorder: Recorder) -> None:
             _calls_depth += 1
             # Every time: a client may have been imported since the last window.
             _clients.install(_on_external_call)
-        if UNUSED_EAGER_LOAD in recorder.kinds:
-            if _eager_depth == 0:
-                event.listen(Session, "do_orm_execute", _on_eager_query)
-                _eager.install()
-            _eager_depth += 1
-    _active.set((*_active.get(), recorder))
+        if not SUITE_KINDS.isdisjoint(recorder.kinds):
+            if _loads_depth == 0:
+                event.listen(Session, "do_orm_execute", _on_loading_query)
+                _loads.install()
+            _loads_depth += 1
+            _loads.watch_encoders()
+    open_window(recorder)
 
 
 def stop(recorder: Recorder) -> None:
@@ -815,8 +781,8 @@ def stop(recorder: Recorder) -> None:
     Constitution rule 4: listeners must be fully removable. The test suite
     asserts ``event.contains`` is False after teardown.
     """
-    global _registration_depth, _calls_depth, _eager_depth
-    _active.set(tuple(other for other in _active.get() if other is not recorder))
+    global _registration_depth, _calls_depth, _loads_depth
+    close_window(recorder)
     with _registration_lock:
         _registration_depth -= 1
         if _registration_depth == 0:
@@ -825,11 +791,11 @@ def stop(recorder: Recorder) -> None:
             _calls_depth -= 1
             if _calls_depth == 0:
                 _uninstall_calls()
-        if UNUSED_EAGER_LOAD in recorder.kinds:
-            _eager_depth -= 1
-            if _eager_depth == 0:
-                event.remove(Session, "do_orm_execute", _on_eager_query)
-                _eager.uninstall()
+        if not SUITE_KINDS.isdisjoint(recorder.kinds):
+            _loads_depth -= 1
+            if _loads_depth == 0:
+                event.remove(Session, "do_orm_execute", _on_loading_query)
+                _loads.uninstall()
 
 
 def listeners_installed() -> bool:
@@ -839,5 +805,5 @@ def listeners_installed() -> bool:
         or event.contains(Engine, "begin", _on_connection_begin)
         or event.contains(Session, "after_begin", _on_session_begin)
         or _clients.installed()
-        or _eager.installed()
+        or _loads.installed()
     )

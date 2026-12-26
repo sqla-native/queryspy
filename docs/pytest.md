@@ -32,6 +32,9 @@ Every failure subclasses `AssertionError`, so pytest renders it like a failed
 `assert`. A failing test body always wins — your own exception is never masked
 by a queryspy assertion.
 
+The queries of threads that a test starts count too, and those of its set-up do not:
+[which queries belong to a test](detectors.md#which-queries-belong-to-a-test).
+
 ## The fixture
 
 ```python
@@ -68,6 +71,7 @@ def test_admin_report(session): ...
 | `queryspy_fail_on = n_plus_one,write_loop,cartesian_load` | Also fail on [rows written one at a time](detectors.md#write_loop) and on [two collections joined in one query](detectors.md#cartesian_load) |
 | `queryspy_fail_on = n_plus_one,blocking_query,missing_index` | Also fail on a [synchronous query on the event loop](detectors.md#blocking_query) and on a [lookup without an index](detectors.md#missing_index) |
 | `queryspy_fail_on = n_plus_one,unused_eager_load` | Also fail the run when [no test reads](detectors.md#unused_eager_load) what a query loads |
+| `queryspy_fail_on = n_plus_one,unused_column` | Also fail the run when [no test reads](detectors.md#unused_column) a large column that a query loads |
 | `queryspy_test_loops = true` | Also report a repeat whose [loop is in the tests](detectors.md#repeats-are-counted-per-step-of-a-test) |
 | `queryspy_budget = 10` | Maximum statements per test |
 | `queryspy_capture_stacks = false` | Skip source attribution |
@@ -87,7 +91,7 @@ queryspy_budget = 25
 `queryspy_fail_on` also takes a comma-separated list of
 [finding kinds](detectors.md): `lazy_load`, `column_load`,
 `repeated_statement`, `write_loop`, `cartesian_load`, `blocking_query`,
-`missing_index`, `unused_eager_load` and `call_in_transaction`.
+`missing_index`, `unused_eager_load`, `unused_column` and `call_in_transaction`.
 Only those fail a test. The first three are recorded either way, so they show up in
 a report and can be baselined; the others are recorded only once they are named.
 
@@ -104,8 +108,8 @@ that a shared test session makes look identical. `--queryspy-strict` gates on
 every kind of N+1 on top of the ones listed, and an unknown name is a usage error, so a typo cannot
 quietly turn the gate off.
 
-`unused_eager_load` is the one kind that fails the run and not a test, because
-[only the whole suite](detectors.md#one-verdict-for-the-whole-suite) can tell. Name it
+`unused_eager_load` and `unused_column` fail the run and not a test, because
+[only the whole suite](detectors.md#one-verdict-for-the-whole-suite) can tell. Name them
 in the job that runs every test.
 
 !!! tip "Cost"

@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, bindparam, create_engine, select, text, tuple_
+from sqlalchemy import Engine, and_, bindparam, create_engine, or_, select, text, tuple_
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.pool import StaticPool
 
@@ -61,6 +61,20 @@ def _in(keys: Sequence[int]) -> Any:
     return select(User.name).where(User.id.in_(keys))
 
 
+def _between(low: int, high: int) -> Any:
+    return select(User.name).where(User.id >= low, User.id < high)
+
+
+def _after_row(user: int, key: int) -> Any:
+    return select(Address.id).where(tuple_(Address.user_id, Address.id) > (user, key)).limit(10)
+
+
+def _after_row_written_out(user: int, key: int) -> Any:
+    """Users from the last to the first, and the addresses of each from its first."""
+    later = and_(Address.user_id == user, Address.id > key)
+    return select(Address.id).where(or_(Address.user_id < user, later)).limit(10)
+
+
 DELIBERATE = {
     "offset pages": [_page(10, n) for n in (0, 10, 20, 30)],
     "offset pages, last to first": [_page(10, n) for n in (30, 20, 10)],
@@ -83,9 +97,57 @@ DELIBERATE = {
         select(User.id).where(tuple_(User.id, User.name).in_([(n, "x") for n in ids]))
         for ids in (range(1, 51), range(51, 101))
     ],
+    "pages by two columns": [_after_row(*row) for row in ((0, 0), (1, 10), (1, 20), (2, 5))],
+    "pages by two columns, all in one group": [_after_row(1, n) for n in (0, 10, 20)],
+    "pages by two columns, written out": [
+        _after_row_written_out(*row) for row in ((9, 0), (9, 10), (7, 3), (2, 60))
+    ],
+    "ranges of keys": [_between(n, n + 40) for n in (1, 41, 81)],
+    "ranges of keys, with both ends in them": [
+        select(User.name).where(User.id.between(n, n + 39)) for n in (1, 41, 81)
+    ],
+    "ranges of keys, the last one cut short": [_between(1, 41), _between(41, 81), _between(81, 99)],
+    "ranges of two keys": [_between(n, n + 2) for n in (1, 3, 5)],
+    "ranges with neither end in them": [
+        select(User.name).where(User.id > n, User.id < n + 41) for n in (0, 40, 80)
+    ],
+    "ranges that start after a key": [
+        select(User.name).where(User.id > n, User.id <= n + 40) for n in (0, 40, 80)
+    ],
 }
 
 LOOPS = {
+    "pages by two columns, going back": [
+        _after_row(*row) for row in ((1, 10), (3, 5), (2, 7), (4, 1))
+    ],
+    "the same row again and again": [_after_row(1, 10)] * 3,
+    "two limits that are no position in an order": [
+        select(User.id).where(User.id > n, User.name < f"u{n}").limit(10) for n in (10, 20, 30)
+    ],
+    "ranges with a gap between them": [_between(n, n + 10) for n in (1, 21, 41)],
+    "ranges that overlap": [_between(n, n + 30) for n in (1, 21, 41)],
+    "ranges of another size each time": [_between(1, 11), _between(11, 31), _between(31, 41)],
+    "a last range that is longer": [_between(1, 11), _between(11, 21), _between(21, 90)],
+    "ranges that leave out the key between them": [
+        select(User.name).where(User.id > n, User.id < n + 40) for n in (0, 40, 80)
+    ],
+    "two lower ends": [select(User.id).where(User.id > n, User.id > n + 40) for n in (0, 40, 80)],
+    "ends of two columns": [
+        select(Address.email).where(Address.id >= n, Address.user_id < n + 40) for n in (1, 41, 81)
+    ],
+    "ranges of keys, each with a list of its own": [
+        _between(n, n + 40).where(User.id.in_([n, n + 1])) for n in (1, 41, 81)
+    ],
+    "ranges of one key": [_between(n, n + 1) for n in (1, 2, 3)],
+    "ranges of what is not the key": [
+        select(Address.id).where(Address.user_id >= n, Address.user_id < n + 9) for n in (1, 10, 19)
+    ],
+    "ranges of keys, filtered by an item": [
+        _between(n, n + 40).where(User.name == f"u{n}") for n in (1, 41, 81)
+    ],
+    "ranges with an end that is no value": [
+        select(User.id).where(User.id > n, User.id < User.id + 1) for n in (1, 41, 81)
+    ],
     "the first page for every user": [
         select(Address.id).where(Address.user_id == n).limit(10).offset(0) for n in (1, 2, 3)
     ],

@@ -23,6 +23,7 @@ from .models import (
     Actor,
     Festival,
     Genre,
+    Interview,
     Musician,
     Person,
     Review,
@@ -363,10 +364,7 @@ def twice_by_something_else(session: Session) -> Any:
     return [Shows(session).by_title(title) for title in ("Play 1.1", "Play 2.1")]
 
 
-@missed(
-    "each thread starts from the pool, and nothing links it to the loop",
-    repeated_statement="WHERE show.id = :",
-)
+@found(repeated_statement="WHERE show.id = :")
 def handed_to_a_thread_pool(session: Session) -> Any:
     def title(number: int) -> str | None:
         with Session(session.get_bind()) as own:
@@ -528,3 +526,32 @@ async def blocks_the_event_loop(session: AsyncSession) -> Any:
 
     with Session(blocking_engine()) as own:
         return own.scalar(select(func.count()).select_from(Show))
+
+
+# ------------------------------------------------------- a large column for nothing
+
+
+@found(unused_column="Interview.transcript")
+def headlines(session: Session) -> Any:
+    return [interview.headline for interview in session.scalars(select(Interview))]
+
+
+@found(unused_column="Interview.transcript")
+def headlines_of_each_show(session: Session) -> Any:
+    shows = session.scalars(UPCOMING.options(selectinload(Show.interviews)))
+    return {show.title: [i.headline for i in show.interviews] for show in shows}
+
+
+@found(unused_column="Interview.transcript")
+async def headlines_without_blocking(session: AsyncSession) -> Any:
+    return [interview.headline for interview in await session.scalars(select(Interview))]
+
+
+@found(unused_column="Interview.transcript")
+def headlines_by_page(session: Session) -> Any:
+    page = select(Interview).order_by(Interview.id).limit(4)
+    return [
+        {"id": interview.id, "headline": interview.headline}
+        for offset in (0, 4)
+        for interview in session.scalars(page.offset(offset))
+    ]
