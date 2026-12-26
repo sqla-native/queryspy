@@ -139,6 +139,26 @@ jobs:
       - run: python -c "import sqlalchemy; print('sqlalchemy', sqlalchemy.__version__)"
       - run: pytest -q
 
+  sqlalchemy-development:
+    name: SQLAlchemy's development branch
+    # Weekly and by hand only. It says what the next SQLAlchemy will change for
+    # queryspy, months ahead, and a change over there must not block a pull request
+    # here. tests/test_internals.py names the undocumented parts one by one.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: uv pip install --system -e . --group dev
+      - run: uv pip install --system "sqlalchemy @ git+https://github.com/sqlalchemy/sqlalchemy@main"
+        env:
+          DISABLE_SQLALCHEMY_CEXT: "1"
+      - run: python -c "import sqlalchemy; print('sqlalchemy', sqlalchemy.__version__)"
+      - run: pytest -q
+
   packaging:
     name: Packaging and supply chain
     runs-on: ubuntu-latest

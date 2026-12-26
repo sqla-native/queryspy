@@ -9,10 +9,21 @@ from sqlalchemy.ext.asyncio import AsyncAttrs, AsyncSession, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 from sqlalchemy.pool import StaticPool
 
+from queryspy import _internals
+
 pytest_plugins = ["pytester"]
 
 # A project of its own, which test_scenarios.py runs.
 collect_ignore = ["scenarios"]
+
+
+@pytest.fixture(autouse=True)
+def no_part_of_sqlalchemy_is_missed() -> Iterator[None]:
+    """A read that fell back to its default would only make queryspy say less, and
+    a test that expects silence would pass for the wrong reason."""
+    _internals._lost.clear()
+    yield
+    assert _internals.lost_parts() == []
 
 
 class Base(AsyncAttrs, DeclarativeBase):

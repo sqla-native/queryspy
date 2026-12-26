@@ -20,6 +20,7 @@ from sqlalchemy.sql import visitors
 from sqlalchemy.sql.elements import BindParameter
 
 from ._batches import is_batched
+from ._internals import values_of_many_rows
 
 if TYPE_CHECKING:
     from ._recorder import QueryRecord
@@ -50,7 +51,7 @@ _flushed: ContextVar[set[str] | None] = ContextVar("queryspy_flushed", default=N
 
 def is_single_write(statement: Any, many: bool) -> bool:
     """Whether this statement writes, and was given the values of one row."""
-    if many or getattr(statement, "_multi_values", None):
+    if many or values_of_many_rows(statement):
         return False
     if isinstance(statement, (str, TextClause)):
         return _WRITE.match(str(statement)) is not None

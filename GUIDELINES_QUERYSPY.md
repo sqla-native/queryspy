@@ -37,15 +37,20 @@ why it rotted, and it is the first rule below.
     check say less and never more
   - SQL and cache keys stay identical, on the oldest and the newest SQLAlchemy
 
-  **Reading an attribute is allowed where its absence only makes queryspy say less
-  or cost more.** Six places read an attribute
-  SQLAlchemy does not document: a statement's cache key (`_sql.py`), its limit and
-  offset (`_batches.py`), the rows of a multi-row `VALUES` (`_writes.py`), the
-  object being refreshed (`_recorder.py`), the relationships a compiled query
-  joined (`_cartesian.py`) and the loader options and the path of a query that is
-  being fetched (`_eager.py`). Each must work on the oldest and the newest supported
-  SQLAlchemy, and must fall back to the behaviour without it when the attribute is
-  missing. A seventh needs a line here.
+  **Every part SQLAlchemy does not document is read in one module, `_internals.py`,
+  and has a default.** Reading more of them to make a check better is fine. Each one:
+
+  - is a function there, with what it falls back to and what that costs the findings.
+    No other module reads an undocumented attribute
+  - has a default that makes queryspy say less, never more. `UNKNOWN` is for where
+    `None` already means that there is nothing
+  - is logged the first time it is missing, and named at the end of a pytest run, which
+    then leaves the baseline alone. A gate that quietly stopped looking is worse than none
+  - has a test in `tests/test_internals.py` that says what it means today, and is taken
+    away there from under the whole festival application: nothing may break, and nothing
+    may be reported that was not before
+  - works on the oldest and the newest SQLAlchemy. CI also tries the development branch
+    every week, so a change is known before it is released
 
 - **HTTP clients are the one thing queryspy wraps** (`_clients.py`), only for
   `call_in_transaction`, only while a window asks for it, and one documented

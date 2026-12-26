@@ -562,6 +562,7 @@ def test_an_attribute_that_cannot_be_switched_is_taken_as_read(
         __slots__ = ("extra",)
         inherit_cache = True
 
+    monkeypatch.setattr("queryspy._internals._lost", {})
     monkeypatch.setattr("queryspy._eager._WatchedAttribute", Own)
     assert _labels(engine, _load) == []
     monkeypatch.undo()

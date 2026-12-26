@@ -16,22 +16,20 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
-__all__ = ["joined_side_by_side"]
+from ._internals import joined_relationships
 
-_JOINED = "eager_row_processor"
+__all__ = ["joined_side_by_side"]
 
 _Path = tuple[Any, ...]
 
 
-def _collections(compile_state: Any) -> dict[Any, list[_Path]]:
+def _collections(compiled: Any) -> dict[Any, list[_Path]]:
     """The collections a statement joined, each as its path from the entity it
     hangs off, by that entity."""
     found: dict[Any, list[_Path]] = defaultdict(list)
-    for key in getattr(compile_state, "attributes", ()):
-        match key:
-            case (str(kind), (entity, *_, relationship) as path) if kind == _JOINED:
-                if getattr(relationship, "uselist", False):
-                    found[entity].append(path)
+    for path in joined_relationships(compiled):
+        if getattr(path[-1], "uselist", False):
+            found[path[0]].append(path)
     return found
 
 
@@ -56,8 +54,7 @@ def _name(path: _Path) -> str:
 def joined_side_by_side(compiled: Any) -> str | None:
     """``Customer.notes + Customer.orders`` when a compiled statement multiplies
     those collections with each other, else ``None``."""
-    compile_state = getattr(compiled, "compile_state", None)
-    for paths in _collections(compile_state).values():
+    for paths in _collections(compiled).values():
         siblings = _siblings(paths)
         if siblings:
             return " + ".join(sorted(map(_name, siblings)))

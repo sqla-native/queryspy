@@ -20,6 +20,9 @@ from typing import Any
 from sqlalchemy.sql import operators, visitors
 from sqlalchemy.sql.elements import BindParameter, ClauseElement
 
+from ._internals import is_known, limit_of, offset_of
+from ._sql import render
+
 __all__ = ["is_batched"]
 
 _RANGES = frozenset({operators.gt, operators.ge, operators.lt, operators.le})
@@ -51,8 +54,8 @@ def _bind_of(clause: Any) -> Any:
 def _roles(statement: ClauseElement) -> dict[int, str]:
     """What each bound parameter is for, by ``id``; one not listed is plain."""
     roles = {
-        id(getattr(statement, "_limit_clause", None)): "limit",
-        id(getattr(statement, "_offset_clause", None)): "offset",
+        id(limit_of(statement)): "limit",
+        id(offset_of(statement)): "offset",
     }
     node: Any
     for node in visitors.iterate(statement):
@@ -151,10 +154,21 @@ def _same_but_for_the_cursor(runs: Iterable[tuple[Any, Any]]) -> list[_Values]:
     return known
 
 
+def _may_be_pages(statement: Any) -> bool:
+    """Whether a statement has a limit that SQLAlchemy no longer names, so that a
+    walk through pages cannot be told from a loop. Its text still shows it."""
+    if is_known(limit_of(statement), offset_of(statement)):
+        return False
+    return "LIMIT" in render(statement)
+
+
 def is_batched(runs: Iterable[tuple[Any, Any]]) -> bool:
     """Whether these runs of one statement, each given as the statement and the
     parameters it was executed with, page through a result or split one list."""
+    runs = list(runs)
     try:
+        if _may_be_pages(runs[0][0]):
+            return True
         known = _same_but_for_the_cursor(runs)
         return bool(known) and (_is_walk(known) or _is_chunked(known))
     except Exception:

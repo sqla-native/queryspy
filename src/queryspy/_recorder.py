@@ -55,6 +55,7 @@ from ._detect import (
 )
 from ._frames import AppFrame, application_codes, calling_frame, capture_app_frame, direct_caller
 from ._indexes import unindexed_filter
+from ._internals import UNKNOWN, refreshed_by, refreshed_object
 from ._kinds import (
     BLOCKING_QUERY,
     CALL_IN_TRANSACTION,
@@ -411,16 +412,6 @@ def _on_flush(session: Session, flush_context: Any) -> None:
     _just_written.update(inspect(obj) for obj in written if classes[type(obj)] == 1)
 
 
-def _reloaded(state: ORMExecuteState) -> Any:
-    """The object whose missing columns this statement loads, or ``None``.
-
-    The same as ``is_column_load``, except that SQLAlchemy 2.0.13 does not say so
-    for the columns a subclass keeps in a table of its own.
-    """
-    options = state.execution_options.get("_sa_orm_load_options")
-    return getattr(options, "_refresh_state", None)
-
-
 def _reads_back_a_write(reloaded: Any) -> bool:
     """Whether this reload reads what the flush before it wrote.
 
@@ -439,12 +430,10 @@ def _is_refreshing(state: ORMExecuteState) -> bool:
 
     SQLAlchemy loads it for that one object the way it does a lazy load,
     ``lazy_loaded_from`` included, and no loader option would change that. The
-    execution it is part of says which object it refreshes. Measured on 2.0.13
-    and 2.1; where SQLAlchemy stops saying so, this is a lazy load again.
+    execution it is part of says which object it refreshes.
     """
-    outer = state.execution_options.get("sa_top_level_orm_context")
-    refreshed = getattr(getattr(outer, "load_options", None), "_refresh_state", None)
-    return refreshed is not None and refreshed is state.lazy_loaded_from
+    refreshed = refreshed_by(state)
+    return refreshed is UNKNOWN or (refreshed is not None and refreshed is state.lazy_loaded_from)
 
 
 def _plain_record(
@@ -512,7 +501,11 @@ def _on_orm_execute(state: ORMExecuteState) -> None:
     active = _active.get()
     if not active:
         return
-    reloaded = _reloaded(state)
+    reloaded = refreshed_object(state)
+    if reloaded is UNKNOWN:
+        if state.is_column_load:
+            return
+        reloaded = None
     is_select = bool(state.is_select) or reloaded is not None
     if not is_select and not _is_text_read(state.statement):
         return

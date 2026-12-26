@@ -26,6 +26,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `record()` and both middlewares take `kinds=`, with the same names as
   `queryspy_fail_on`.
 - `BlockingQueryError`, `MissingIndexError` and `UnusedEagerLoadError`.
+- A pytest run says when queryspy cannot read something in the installed SQLAlchemy, and
+  what that means for the findings. Each part of SQLAlchemy it uses without a documented
+  promise now has a default, which can only make it report less.
 
 ### Changed
 

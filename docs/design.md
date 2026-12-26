@@ -40,6 +40,19 @@ A patch like this can break when SQLAlchemy changes, so the damage is bounded:
 - The switched attribute gives the same SQL and the same cache keys, which the tests
   compare on the oldest and the newest supported SQLAlchemy
 
+## What SQLAlchemy does not promise
+
+Some of what queryspy knows is not in SQLAlchemy's documentation: the cache key of a
+statement, its limit, the object a query refreshes. Any release may change such a part, so
+each is read in one module and has a default:
+
+- without it queryspy reports less, never more
+- it is logged once, and a pytest run ends with a list of what could not be read and which
+  findings that affects. The baseline is left alone in such a run
+
+The tests take the parts away one at a time and run a whole application on what is left.
+Every week they also run on SQLAlchemy's development branch.
+
 ## `lazy_loaded_from`, never `is_relationship_load`
 
 Measured on SQLAlchemy 2.0.51:

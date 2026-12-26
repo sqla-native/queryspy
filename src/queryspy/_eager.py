@@ -36,6 +36,15 @@ from sqlalchemy.orm import InstanceState, InstrumentedAttribute, Mapper, ORMExec
 from sqlalchemy.orm.attributes import instance_state
 
 from ._frames import AppFrame
+from ._internals import (
+    attrs_property,
+    current_path,
+    is_reload,
+    loader_options,
+    notes_of,
+    outermost,
+    switch,
+)
 
 __all__ = ["Asked", "EagerLoad", "EagerUse", "follow", "install", "installed", "uninstall", "uses"]
 
@@ -46,7 +55,8 @@ _loads: WeakKeyDictionary[InstanceState[Any], dict[str, list[EagerLoad]]] = Weak
 """The eager loads each object is a parent of, by the relationship's name."""
 
 _switched: list[Any] = []
-"""The descriptors to switch back."""
+"""The descriptors to switch back, after a ``None`` that says there is something to
+take back at all."""
 
 
 @dataclass(eq=False)
@@ -134,20 +144,11 @@ def _label(relationship: Any) -> str:
 
 def _asked_for(context: Any) -> Iterator[list[Any]]:
     """The way to each relationship that an option of the query loads eagerly."""
-    for key, option in context.compile_state.attributes.items():
-        if not (isinstance(key, tuple) and key[0] == "loader"):
-            continue
-        strategy = dict(option.strategy or ()).get("lazy")
-        if strategy in _EAGER and "eager_from_alias" not in option.local_opts:
-            path = _relationships(key[1])
+    for option in loader_options(context):
+        if option.strategy in _EAGER and not option.is_own_join:
+            path = _relationships(option.path)
             if path and None not in path:
                 yield path
-
-
-def _path_of(context: Any) -> list[Any]:
-    """The relationships that led to the query of ``context``, when it is one of
-    SQLAlchemy's own that loads a relationship."""
-    return _relationships(tuple(getattr(context.compile_state, "current_path", None) or ()))
 
 
 def follow(state: ORMExecuteState, asked: Asked) -> None:
@@ -157,7 +158,7 @@ def follow(state: ORMExecuteState, asked: Asked) -> None:
 
 def _begin(context: Any) -> dict[Any, EagerLoad]:
     """The eager loads of the query that ``context`` runs, by relationship."""
-    if context.refresh_state is not None:
+    if is_reload(context):
         # An object reloaded on its own, with the options it was first loaded with.
         # Nobody wrote them where the reload happens.
         return {}
@@ -187,12 +188,15 @@ def _on_load(state: InstanceState[Any], context: Any, *attributes: Any) -> None:
     if context is None:
         # ``refresh()`` and ``merge(load=False)`` end with one that has no query.
         return
-    outermost = context.execution_options.get("sa_top_level_orm_context") or context
-    loads = outermost.attributes.get(_NOTE)
+    query = outermost(context)
+    notes = None if query is None else notes_of(query)
+    if notes is None:
+        return
+    loads = notes.get(_NOTE)
     if loads is None:
-        loads = outermost.attributes[_NOTE] = _begin(outermost)
-    if outermost is not context:
-        for relationship in _path_of(context):
+        loads = notes[_NOTE] = _begin(query)
+    if query is not context:
+        for relationship in _relationships(current_path(context)):
             if relationship in loads:
                 loads[relationship].found = True
     for relationship, load in loads.items():
@@ -248,17 +252,13 @@ def _switch(state: InstanceState[Any], key: str) -> bool:
     descriptor = inspect.getattr_static(state.class_, key, None)
     if type(descriptor) is _WatchedAttribute:
         return True
-    if type(descriptor) is not InstrumentedAttribute:
-        return False
-    try:
-        descriptor.__class__ = _WatchedAttribute
-    except TypeError:
+    if not switch(descriptor, _WatchedAttribute):
         return False
     _switched.append(descriptor)
     return True
 
 
-_attrs = InstanceState.__dict__["attrs"]
+_attrs: Any = InstanceState.__dict__.get("attrs")
 
 
 def _watched_attrs(state: InstanceState[Any]) -> Any:
@@ -282,6 +282,11 @@ _LISTENERS: tuple[tuple[Any, str, Any, dict[str, Any]], ...] = (
 
 def install() -> None:
     """Start following what queries load eagerly and what is read of it."""
+    if attrs_property() is None:
+        # A read that goes through it would be missed, and the load reported.
+        return
+    # Marked first: whatever goes wrong from here on is still taken back.
+    _switched.append(None)
     for target, name, listener, options in _LISTENERS:
         event.listen(target, name, listener, **options)
     InstanceState.attrs = property(_watched_attrs)  # type: ignore[assignment,method-assign]
@@ -289,17 +294,19 @@ def install() -> None:
 
 def uninstall() -> None:
     """Leave SQLAlchemy the way it was found."""
+    if not _switched:
+        return
     for target, name, listener, _ in _LISTENERS:
         event.remove(target, name, listener)
     InstanceState.attrs = _attrs  # type: ignore[method-assign]
-    while _switched:
-        _switched.pop().__class__ = InstrumentedAttribute
+    while (descriptor := _switched.pop()) is not None:
+        descriptor.__class__ = InstrumentedAttribute
     _loads.clear()
 
 
 def installed() -> bool:
     return (
         any(event.contains(target, name, listener) for target, name, listener, _ in _LISTENERS)
-        or InstanceState.__dict__["attrs"] is not _attrs
+        or InstanceState.__dict__.get("attrs") is not _attrs
         or bool(_switched)
     )
