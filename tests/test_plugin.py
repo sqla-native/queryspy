@@ -729,3 +729,20 @@ def test_a_kind_the_session_named_is_recorded_in_a_test_that_names_another(
     pytester.runpytest("--queryspy-report=out.json").assert_outcomes(passed=1)
     report = json.loads((pytester.path / "out.json").read_text())
     assert [finding["kind"] for finding in report["findings"]] == ["write_loop"]
+
+
+def test_the_marker_is_found_among_others(pytester: pytest.Pytester) -> None:
+    pytester.makeconftest(BOILERPLATE)
+    pytester.makeini("[pytest]\nqueryspy_budget = 1\n")
+    pytester.makepyfile("""
+        import pytest
+        from sqlalchemy import text
+
+        @pytest.mark.usefixtures("session")
+        @pytest.mark.queryspy(max_queries=2)
+        @pytest.mark.usefixtures("session")
+        def test_two(session):
+            session.execute(text("SELECT 1"))
+            session.execute(text("SELECT 2"))
+    """)
+    pytester.runpytest().assert_outcomes(passed=1)

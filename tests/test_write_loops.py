@@ -176,8 +176,8 @@ def _skip_the_bad_ones(session: Session) -> None:
 
 
 def _schema_changes(session: Session) -> None:
-    for _ in range(3):
-        session.execute(DDL("CREATE INDEX IF NOT EXISTS by_name ON user (name)"))
+    for n in range(3):
+        session.execute(DDL(f"PRAGMA user_version = {n}"))
 
 
 def _writes_to_different_tables(session: Session) -> None:
