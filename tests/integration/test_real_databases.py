@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Iterator
+from typing import Any
 
 import httpx
 import pytest
@@ -591,3 +592,33 @@ async def test_a_blocking_query_against_a_server(engine: Engine) -> None:
     with record(kinds="blocking_query") as recorder:
         await dashboard()
     assert [f.label for f in recorder.findings()] == ["dashboard"]
+
+
+@pytest.mark.parametrize("loader", [selectinload, joinedload])
+@pytest.mark.parametrize("read", [True, False])
+def test_an_eager_load_that_is_read_or_not(session: Session, loader: Any, read: bool) -> None:
+    with record(kinds="unused_eager_load") as recorder:
+        users = session.scalars(select(User).options(loader(User.addresses))).unique().all()
+        assert users
+        if read:
+            assert any(user.addresses for user in users)
+    unread = [finding.label for finding in recorder.findings()]
+    assert unread == ([] if read else ["User.addresses"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", [True, False])
+async def test_an_eager_load_through_an_async_driver(
+    session: Session, backend: tuple[str, str, str], read: bool
+) -> None:
+    async_engine = create_async_engine(_url(backend[2]))
+    with record(kinds="unused_eager_load") as recorder:
+        async with AsyncSession(async_engine) as own:
+            users = await own.scalars(select(User).options(selectinload(User.addresses)))
+            if read:
+                assert any(user.addresses for user in users)
+            else:
+                assert users.all()
+    await async_engine.dispose()
+    unread = [finding.label for finding in recorder.findings()]
+    assert unread == ([] if read else ["User.addresses"])
