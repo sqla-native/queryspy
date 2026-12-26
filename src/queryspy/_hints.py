@@ -69,12 +69,38 @@ def _cartesian_hint(finding: Finding) -> str:
     )
 
 
+def _blocking_hint(finding: Finding) -> str:
+    return (
+        "await it through an AsyncSession, or run the function that queries in a "
+        "thread: await asyncio.to_thread(...)"
+    )
+
+
+def _index_hint(finding: Finding) -> str:
+    names = [name.rsplit(".", 1) for name in finding.label.split(" + ")]
+    if len(names) == 1:
+        return f"index=True on {finding.label}, and a migration that creates the index"
+    columns = [column for _, column in names]
+    quoted = ", ".join(repr(name) for name in ("_".join(["ix", names[0][0], *columns]), *columns))
+    return f"Index({quoted}), and a migration that creates it"
+
+
+def _unused_hint(finding: Finding) -> str:
+    return (
+        f"drop the option that loads {finding.label} from this query, or pass it only "
+        f"where the rows are read"
+    )
+
+
 _HINTS = {
     "lazy_load": _relationship_hint,
     "column_load": _column_hint,
     "repeated_statement": _repeated_hint,
     "write_loop": _write_hint,
     "cartesian_load": _cartesian_hint,
+    "blocking_query": _blocking_hint,
+    "missing_index": _index_hint,
+    "unused_eager_load": _unused_hint,
     "call_in_transaction": _call_hint,
 }
 

@@ -45,6 +45,7 @@ N+1 detected: 11 queries for Project.tasks (lazy load)
 | `budget` | `None` | Warn when a request exceeds this many statements |
 | `threshold` | `2` | Repeats required before something is a finding |
 | `capture_stacks` | `True` | Attribute findings to your source lines |
+| `kinds` | `""` | What to report besides an N+1, by [name](detectors.md#turning-the-others-on), as a string or a list. The three below name one kind each |
 | `external_calls` | `False` | Report HTTP requests sent while a [transaction is open](detectors.md#call_in_transaction) |
 | `write_loops` | `False` | Report [rows written one at a time](detectors.md#write_loop) |
 | `cartesian_loads` | `False` | Report a query that [joins two collections](detectors.md#cartesian_load) |

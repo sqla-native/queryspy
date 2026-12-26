@@ -31,7 +31,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 import queryspy
-from queryspy import CallInTransactionError, Recorder, _clients, _transactions
+from queryspy import CallInTransactionError, Recorder, _clients, _recorder, _transactions
 from queryspy._clients import _is_local
 from queryspy._recorder import listeners_installed
 from queryspy._request import RequestReport
@@ -145,6 +145,9 @@ def test_a_call_between_a_query_and_its_commit_is_reported_once(
     assert "FROM user" in finding.sql
     assert finding.frame is not None
     assert finding.frame.function == call.__name__
+    code = call.__code__
+    lines = {line for _, _, line in code.co_lines()}
+    assert finding.frame.lineno in lines - {code.co_firstlineno}
 
 
 @pytest.mark.asyncio
@@ -497,6 +500,28 @@ def test_every_client_is_put_back_after_the_last_window() -> None:
             pass
         assert _clients.installed(), "an inner window must not unhook the outer one"
     assert [getattr(owner, name) for owner, name in _hooked_methods()] == before
+    assert not listeners_installed()
+
+
+@pytest.mark.parametrize(
+    ("target", "name", "listener"),
+    [
+        (Engine, "begin", _recorder._on_connection_begin),
+        (Session, "after_begin", _recorder._on_session_begin),
+    ],
+)
+def test_one_listener_left_behind_counts(target: type, name: str, listener: object) -> None:
+    """What the tests about cleaning up rely on."""
+    event.listen(target, name, listener)
+    assert listeners_installed()
+    event.remove(target, name, listener)
+    assert not listeners_installed()
+
+
+def test_one_wrapped_client_left_behind_counts() -> None:
+    _clients.install(lambda method, host: None)
+    assert listeners_installed()
+    _clients.uninstall()
     assert not listeners_installed()
 
 

@@ -5,12 +5,40 @@ Where a claim came from running code, the result is quoted.
 
 ## The rule that shapes everything
 
-**Public SQLAlchemy event API only. Never monkeypatch ORM internals.**
+**Public SQLAlchemy event API first. One patch, for the one thing no event tells.**
 
-This is not stylistic. `nplusone` — still the tool everyone recommends — worked
-by patching ORM internals, and that is why it stopped working rather than being
-ported to SQLAlchemy 2.0. queryspy uses `do_orm_execute` and
-`before_cursor_execute`, both documented and stable.
+This is not stylistic. `nplusone` worked by patching ORM internals, and that is why it
+stopped working rather than being ported to SQLAlchemy 2.0. queryspy uses
+`do_orm_execute` and `before_cursor_execute`, both documented and stable, and every
+kind of finding but one is built on events alone.
+
+## The one patch
+
+`unused_eager_load` has to know that nobody read a relationship. SQLAlchemy has no event
+for that. Measured:
+
+- `AttributeEvents` has hooks for changes, such as `append`, `remove` and `set`, and
+  none for a read
+- `InstanceState.unloaded` is empty after an eager load, by definition
+- reading an attribute does not alter `state.dict`
+
+So while a window asks for this kind, and only then, two things are replaced:
+
+- the descriptor of a relationship that a query eager-loaded. `Customer.orders` is an
+  `InstrumentedAttribute` object, and its class is switched to a subclass that notes the
+  read and then calls the original. Columns and every other relationship keep theirs
+- `InstanceState.attrs`, through which `inspect(obj)` reads without the descriptor
+
+A patch like this can break when SQLAlchemy changes, so the damage is bounded:
+
+- Nothing is patched unless the kind is named. The N+1 detectors do not depend on it
+- Everything goes back when the last window closes, after an error too, and the tests
+  check that it did
+- Where the descriptor is not exactly the class queryspy knows, because the application
+  or a later SQLAlchemy has its own, the relationship is taken as read. The check goes
+  quiet; it does not guess
+- The switched attribute gives the same SQL and the same cache keys, which the tests
+  compare on the oldest and the newest supported SQLAlchemy
 
 ## `lazy_loaded_from`, never `is_relationship_load`
 
@@ -98,8 +126,13 @@ split a group, never form one: at worst a finding is missed, and none is
 invented.
 
 Measured on a project generated from aegis-stack, 2,779 tests: 67 findings
-without steps, 6 with them, none of them new. The 6 are an account looked up
+without steps, 6 with them, none of them new. The 6 were an account looked up
 twice in one sign-in, and a loop written in a test.
+
+The second of those is no longer reported. A repeat needs a loop somewhere on the way
+from the test to the statement. Where the only one is in the test, or in a helper of the
+suite, the application did nothing twice. Which function is in a loop is read from its
+bytecode: a backward jump that the current position can reach.
 
 ## Values are compared, never reported
 
@@ -116,24 +149,21 @@ queryspy renders each structure once. In a profile, less than 1% of
 the time was queryspy's own grouping; the rest is SQLAlchemy and the walk up the
 Python stack, which is why a compiled core would not make it faster.
 
-## Non-goal: unused eager-load detection
+## An unused eager load is a verdict on the suite
 
-Detecting `selectinload` on a relationship that is never read would be genuinely
-useful. It is not shipped, because it cannot be done through public API.
-Measured:
+One test that does not read what a function loaded says little: the function serves
+other tests. So each test notes what became of the eager loads it ran into, and the
+verdict is given once, when every test has run and passed. Anything less than the whole
+suite gives none, because the test that was left out may be the one that reads.
 
-- `AttributeEvents` exposes only mutation hooks — `append`, `remove`, `set`,
-  `bulk_replace`, `init_collection` — and **no** read, get or access event
-- `InstanceState.unloaded` is empty after an eager load, by definition
-- reading an attribute does not alter `state.dict`
+A place in the code is judged as a whole. It is the function that sent the query, not the
+one that fetched the rows, and not a stand-in for the session that the suite wrote.
 
-The only routes left are patching `InstrumentedAttribute.__get__` — precisely
-what killed `nplusone` — or taking over the user's entire model instrumentation
-through `sqlalchemy.ext.instrumentation`, which is far more invasive than the
-patch it would replace.
+## Indexes are compared, not measured
 
-So it is declined rather than smuggled in. If SQLAlchemy ever grows a read
-event, this becomes a small feature.
+`EXPLAIN` was the obvious tool and the wrong one. On a table of ten rows a database reads
+them all, index or not. What a test can compare reliably is the columns a query
+filters by and the columns the indexes start with.
 
 ## A false positive is worse than a missed detection
 

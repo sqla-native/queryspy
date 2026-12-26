@@ -11,6 +11,9 @@ from sqlalchemy.pool import StaticPool
 
 pytest_plugins = ["pytester"]
 
+# A project of its own, which test_scenarios.py runs.
+collect_ignore = ["scenarios"]
+
 
 class Base(AsyncAttrs, DeclarativeBase):
     pass

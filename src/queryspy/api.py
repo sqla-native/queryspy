@@ -6,11 +6,21 @@ the same way it renders a failed ``assert``.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
-from ._detect import CALL_IN_TRANSACTION, DEFAULT_THRESHOLD
+from ._detect import DEFAULT_THRESHOLD
+from ._kinds import (
+    BLOCKING_QUERY,
+    CALL_IN_TRANSACTION,
+    CARTESIAN_LOAD,
+    MISSING_INDEX,
+    N_PLUS_ONE_KINDS,
+    UNUSED_EAGER_LOAD,
+    WRITE_LOOP,
+    requested_kinds,
+)
 from ._recorder import Recorder, _resolve_session, pop_ignore, push_ignore, start, stop
 from ._report import render_findings, render_statements, render_timing
 
@@ -19,11 +29,14 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 __all__ = [
+    "BlockingQueryError",
     "CallInTransactionError",
     "CartesianLoadError",
+    "MissingIndexError",
     "NPlusOneError",
     "QueryCountError",
     "QuerySpyError",
+    "UnusedEagerLoadError",
     "assert_max_queries",
     "assert_num_queries",
     "ignore",
@@ -53,6 +66,36 @@ class CallInTransactionError(QuerySpyError):
     """The outside world was called while a transaction was open."""
 
 
+class BlockingQueryError(QuerySpyError):
+    """A query blocked the event loop of asynchronous code."""
+
+
+class MissingIndexError(QuerySpyError):
+    """A query looked rows up by columns that have no index."""
+
+
+class UnusedEagerLoadError(QuerySpyError):
+    """A query loaded a relationship that nothing read."""
+
+
+_ERRORS = {
+    CARTESIAN_LOAD: CartesianLoadError,
+    BLOCKING_QUERY: BlockingQueryError,
+    MISSING_INDEX: MissingIndexError,
+    UNUSED_EAGER_LOAD: UnusedEagerLoadError,
+    CALL_IN_TRANSACTION: CallInTransactionError,
+}
+
+
+def error_for(kinds: set[str]) -> type[QuerySpyError]:
+    """What to raise for findings of these kinds."""
+    if kinds & {*N_PLUS_ONE_KINDS, WRITE_LOOP}:
+        return NPlusOneError
+    if len(kinds) == 1:
+        return _ERRORS[next(iter(kinds))]
+    return QuerySpyError
+
+
 @contextmanager
 def record(
     *,
@@ -60,6 +103,7 @@ def record(
     capture_stacks: bool = True,
     keep_statements: bool = False,
     orm_only: bool = False,
+    kinds: str | Iterable[str] = (),
     external_calls: bool = False,
     write_loops: bool = False,
     cartesian_loads: bool = False,
@@ -73,21 +117,29 @@ def record(
     with its source line, in ``Recorder.statements``. ``orm_only=True`` keeps
     the scope before 0.7: only statements the ORM runs as ``SELECT`` are
     recorded, so loops of Core statements and ``text()`` reads go unreported.
-    The query count still covers everything. ``external_calls=True`` also wraps
-    the HTTP clients the application has imported, for the length of the block,
-    and reports a request sent while a transaction is open. ``write_loops=True``
-    reports rows written one statement at a time, and ``cartesian_loads=True`` a
-    query that joins two collections side by side; both need a window that is
-    not narrowed to a session.
+    The query count still covers everything.
+
+    ``kinds`` names what to report besides an N+1, with the names that
+    ``queryspy_fail_on`` takes: ``write_loop``, ``cartesian_load``,
+    ``blocking_query``, ``missing_index``, ``unused_eager_load`` and
+    ``call_in_transaction``. The last two replace parts of other libraries for the
+    length of the block: how SQLAlchemy reads a relationship, and how the HTTP
+    clients send a request. The others need a window that is not narrowed to a
+    session. ``external_calls=True``,
+    ``write_loops=True`` and ``cartesian_loads=True`` are the older way to ask for
+    three of them.
     """
     recorder = Recorder(
         capture_stacks=capture_stacks,
         session_filter=_resolve_session(session),
         keep_statements=keep_statements,
         orm_only=orm_only,
-        external_calls=external_calls,
-        write_loops=write_loops,
-        cartesian_loads=cartesian_loads,
+        kinds=requested_kinds(
+            kinds,
+            external_calls=external_calls,
+            write_loops=write_loops,
+            cartesian_loads=cartesian_loads,
+        ),
     )
     start(recorder)
     try:
@@ -179,7 +231,7 @@ def no_n_plus_one(
 @contextmanager
 def no_calls_in_transaction(*, session: Session | AsyncSession | None = None) -> Iterator[Recorder]:
     """Assert the block sends no HTTP request while it holds a transaction open."""
-    with record(session=session, external_calls=True) as recorder:
+    with record(session=session, kinds=CALL_IN_TRANSACTION) as recorder:
         yield recorder
     findings = [f for f in recorder.findings() if f.kind == CALL_IN_TRANSACTION]
     if findings:

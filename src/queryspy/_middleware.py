@@ -15,11 +15,12 @@ from __future__ import annotations
 import logging
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 
 from . import __version__
 from ._detect import DEFAULT_THRESHOLD
+from ._kinds import requested_kinds
 from ._panel import render_panel
 from ._recorder import Recorder
 from ._request import RequestReport
@@ -40,6 +41,7 @@ class MiddlewareCore:
         threshold: int = DEFAULT_THRESHOLD,
         budget: int | None = None,
         capture_stacks: bool = True,
+        kinds: str | Iterable[str] = (),
         external_calls: bool = False,
         write_loops: bool = False,
         cartesian_loads: bool = False,
@@ -53,9 +55,12 @@ class MiddlewareCore:
         self.threshold = threshold
         self.budget = budget
         self.capture_stacks = capture_stacks
-        self.external_calls = external_calls
-        self.write_loops = write_loops
-        self.cartesian_loads = cartesian_loads
+        self.kinds = requested_kinds(
+            kinds,
+            external_calls=external_calls,
+            write_loops=write_loops,
+            cartesian_loads=cartesian_loads,
+        )
         self.add_headers = add_headers
         self.logger = logger or _LOGGER
         self.on_report = on_report
@@ -67,12 +72,7 @@ class MiddlewareCore:
 
     def recorder(self) -> Recorder:
         """A recorder for one request."""
-        return Recorder(
-            capture_stacks=self.capture_stacks,
-            external_calls=self.external_calls,
-            write_loops=self.write_loops,
-            cartesian_loads=self.cartesian_loads,
-        )
+        return Recorder(capture_stacks=self.capture_stacks, kinds=self.kinds)
 
     def wants_panel(self, path: str) -> bool:
         return self.panel and path == self.panel_path

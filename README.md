@@ -68,7 +68,7 @@ Queries there are still counted — only detection is suppressed.
 ## What it catches
 
 Three detectors find an N+1. They are applied in order of precision, and each
-claims the queries it explains, so nothing is reported twice. Three more are off
+claims the queries it explains, so nothing is reported twice. Six more are off
 until you name them in `queryspy_fail_on`.
 
 | Detector | Catches |
@@ -78,6 +78,9 @@ until you name them in `queryspy_fail_on`.
 | `repeated_statement` | The same statement executed N times — a `session.get()` loop, parents fetched one at a time, a Core `connection.execute()` or `text()` query in a loop, anything the ORM hooks cannot see |
 | [`write_loop`](https://sqla-native.github.io/queryspy/detectors/#write_loop) | An `INSERT`, `UPDATE` or `DELETE` per row, or a `flush()` or `commit()` in a loop |
 | [`cartesian_load`](https://sqla-native.github.io/queryspy/detectors/#cartesian_load) | Two collections joined into one query, which returns a row for every pair of their items |
+| [`blocking_query`](https://sqla-native.github.io/queryspy/detectors/#blocking_query) | A synchronous query inside an `async def`, which stops every other request of the process until it is answered |
+| [`missing_index`](https://sqla-native.github.io/queryspy/detectors/#missing_index) | A lookup by columns that no index starts with, so the database reads the whole table |
+| [`unused_eager_load`](https://sqla-native.github.io/queryspy/detectors/#unused_eager_load) | A relationship that a query loads and no test ever reads |
 | [`call_in_transaction`](https://sqla-native.github.io/queryspy/detectors/#call_in_transaction) | A `requests`, `urllib3`, `httpx` or `aiohttp` call between a query and its commit, which keeps the connection and any row locks until the other side answers |
 
 The third matters more than it looks. A loop of `await session.get(User, uid)`
@@ -226,7 +229,8 @@ exception is never masked.
 | `queryspy_budget = 10` | Maximum statements per test; a failure lists the statements in order |
 | `queryspy_fail_on = n_plus_one` | The ini equivalent of `--queryspy-strict` |
 | `queryspy_fail_on = lazy_load,column_load` | Fail only on the listed finding kinds |
-| `queryspy_fail_on = n_plus_one,write_loop,cartesian_load,call_in_transaction` | Also fail on the kinds that are off by default |
+| `queryspy_fail_on = n_plus_one,write_loop,missing_index` | Also fail on kinds that are off by default |
+| `queryspy_test_loops = true` | Also report a repeat whose loop is in the tests |
 | `queryspy_capture_stacks = false` | Skip source attribution |
 | `queryspy_orm_only = true` | Report only ORM loops, as before 0.7 |
 | `queryspy` fixture | A live recorder, for tests that want to inspect queries themselves |
@@ -239,8 +243,11 @@ has no async support, and works by monkeypatching ORM internals — which is why
 it stopped working rather than being ported.
 
 SQLAlchemy 2.0 added `do_orm_execute` and an `ORMExecuteState` that exposes
-lazy-load attribution as public API. `queryspy` is built entirely on that: no
-part of SQLAlchemy is patched, and no private import is used.
+lazy-load attribution as public API. `queryspy` is built on that. One check needs
+more, because SQLAlchemy has no event for reading an attribute: while
+`unused_eager_load` is on, and only then, queryspy
+[replaces two parts of SQLAlchemy](https://sqla-native.github.io/queryspy/design/#the-one-patch)
+and puts them back afterwards.
 
 That API also makes correctness possible in a way it wasn't before. Measured on
 SQLAlchemy 2.0.51:
@@ -262,15 +269,7 @@ Not a profiler, not a query optimiser, not a production APM. It does not change
 loader strategies or rewrite queries. It tells you where the problem is and what
 to paste; the fix is yours.
 
-It also does **not** detect eager loads that are never used, and that is a
-deliberate omission rather than a gap. Measured: SQLAlchemy's `AttributeEvents`
-exposes only mutation hooks with no read event, `InstanceState.unloaded` is
-empty after an eager load, and reading an attribute does not alter `state.dict`.
-The only routes left are patching `InstrumentedAttribute.__get__` — precisely
-what killed `nplusone` — or taking over your entire model instrumentation. Not
-worth the thing that makes this library trustworthy.
-
-Django is out of scope too. This is `sqla-native`, and Django is the one
+Django is out of scope. This is `sqla-native`, and Django is the one
 ecosystem that already has working tools.
 
 ## Requirements

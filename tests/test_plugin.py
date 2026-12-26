@@ -68,12 +68,18 @@ def one_by_one(session):
         session.get(User, user_id)
 """
 
-_IMPORTS = "from conftest import eager, n_plus_one, one_by_one\n"
+_IMPORTS = "from shop import eager, n_plus_one, one_by_one\n"
+
+
+def make_shop(pytester: pytest.Pytester, source: str = BOILERPLATE) -> None:
+    """An application in a module of its own, and a conftest with its fixtures."""
+    pytester.makepyfile(shop=source)
+    pytester.makeconftest("from shop import *")
 
 
 @pytest.fixture
 def project(pytester: pytest.Pytester) -> pytest.Pytester:
-    pytester.makeconftest(BOILERPLATE)
+    make_shop(pytester)
     return pytester
 
 
@@ -253,9 +259,9 @@ def test_budget_failure_lists_every_statement_and_its_line(project: pytest.Pytes
             "*expected at most 2 queries, got 4*",
             "*4 statements, in order:*",
             "*1. SELECT * FROM user*",
-            "*from *conftest.py:* in n_plus_one()*",
+            "*from *shop.py:* in n_plus_one()*",
             "*2-4. SELECT * FROM address* (3 times)*",
-            "*from *conftest.py:* in n_plus_one()*",
+            "*from *shop.py:* in n_plus_one()*",
         ]
     )
 
@@ -425,11 +431,12 @@ def test_baseline_still_fails_on_a_new_finding(project: pytest.Pytester) -> None
     write(
         project,
         "from sqlalchemy import select\n"
-        "from conftest import User\n\n"
+        "from shop import User\n\n"
         "def test_known(session):\n    n_plus_one(session)\n\n\n"
-        "def test_new(session):\n"
+        "def another(session):\n"
         "    for user in session.scalars(select(User)).all():\n"
-        "        list(user.addresses)\n",
+        "        list(user.addresses)\n\n\n"
+        "def test_new(session):\n    another(session)\n",
     )
     result = run(project, "--queryspy-baseline=qs.json", "--queryspy-strict")
     result.assert_outcomes(passed=1, failed=1)
@@ -461,13 +468,21 @@ def test_stale_baseline_entries_are_reported(project: pytest.Pytester) -> None:
     result.stdout.fnmatch_lines(["*--queryspy-baseline-prune to remove them*"])
 
 
+def test_several_stale_baseline_entries(project: pytest.Pytester) -> None:
+    write(project, "def test_it(session):\n    n_plus_one(session)\n    one_by_one(session)\n")
+    run(project, "--queryspy-baseline=qs.json", "--queryspy-baseline-update")
+    write(project, "def test_it(session):\n    eager(session)\n")
+    result = run(project, "--queryspy-baseline=qs.json", "--queryspy-strict")
+    result.stdout.fnmatch_lines(["queryspy: 2 baseline entries no longer occur:"])
+
+
 def _entries_in(project: pytest.Pytester, name: str = "qs.json") -> list[dict[str, str]]:
     entries: list[dict[str, str]] = json.loads((project.path / name).read_text())["entries"]
     return entries
 
 
 _TWO_OFFENDERS = (
-    "from conftest import User\n"
+    "from shop import User\n"
     "from sqlalchemy import select\n\n\n"
     "def lazy(session):\n    n_plus_one(session)\n\n\n"
     "def names(session):\n"
@@ -592,10 +607,11 @@ def test_baseline_does_not_suppress_budget_failures(project: pytest.Pytester) ->
 
 _CORE_LOOP = (
     "from sqlalchemy import text\n\n"
-    "def test_core(session):\n"
+    "def core_loop(session):\n"
     "    conn = session.connection()\n"
     "    for i in (1, 2, 3):\n"
-    "        conn.execute(text('SELECT name FROM user WHERE id = :i'), {'i': i}).all()\n"
+    "        conn.execute(text('SELECT name FROM user WHERE id = :i'), {'i': i}).all()\n\n"
+    "def test_core(session):\n    core_loop(session)\n"
 )
 
 
@@ -616,14 +632,12 @@ def test_the_fixture_follows_orm_only(project: pytest.Pytester) -> None:
     project.makeini("[pytest]\nqueryspy_orm_only = true\n")
     write(
         project,
-        "from sqlalchemy import text\n\n"
+        _CORE_LOOP + "\n"
         "def test_fixture(session, queryspy):\n"
-        "    conn = session.connection()\n"
-        "    for i in (1, 2, 3):\n"
-        "        conn.execute(text('SELECT name FROM user WHERE id = :i'), {'i': i}).all()\n"
+        "    core_loop(session)\n"
         "    assert queryspy.findings() == []\n",
     )
-    run(project).assert_outcomes(passed=1)
+    run(project).assert_outcomes(passed=2)
 
 
 @pytest.mark.parametrize(
@@ -694,7 +708,7 @@ def test_each_kind_that_is_off_by_default_fails_once_named(
 
 
 def test_a_marker_that_says_nothing_of_the_budget_keeps_it(pytester: pytest.Pytester) -> None:
-    pytester.makeconftest(BOILERPLATE)
+    make_shop(pytester)
     pytester.makeini("[pytest]\nqueryspy_budget = 1\n")
     pytester.makepyfile("""
         import pytest
@@ -714,17 +728,20 @@ def test_a_kind_the_session_named_is_recorded_in_a_test_that_names_another(
     pytester: pytest.Pytester,
 ) -> None:
     """The report covers the whole suite, whichever test is let off."""
-    pytester.makeconftest(BOILERPLATE)
+    make_shop(pytester)
     pytester.makeini("[pytest]\nqueryspy_fail_on = write_loop\n")
     pytester.makepyfile("""
         import pytest
-        from conftest import User
+        from shop import User
         from sqlalchemy import update
+
+        def rename(session):
+            for n in (1, 2):
+                session.execute(update(User).where(User.id == n).values(name="x"))
 
         @pytest.mark.queryspy(fail_on="cartesian_load")
         def test_writes(session):
-            for n in (1, 2):
-                session.execute(update(User).where(User.id == n).values(name="x"))
+            rename(session)
     """)
     pytester.runpytest("--queryspy-report=out.json").assert_outcomes(passed=1)
     report = json.loads((pytester.path / "out.json").read_text())
@@ -732,7 +749,7 @@ def test_a_kind_the_session_named_is_recorded_in_a_test_that_names_another(
 
 
 def test_the_marker_is_found_among_others(pytester: pytest.Pytester) -> None:
-    pytester.makeconftest(BOILERPLATE)
+    make_shop(pytester)
     pytester.makeini("[pytest]\nqueryspy_budget = 1\n")
     pytester.makepyfile("""
         import pytest

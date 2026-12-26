@@ -13,10 +13,11 @@ that uses neither pays nothing.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Generator, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from pathlib import Path
+from functools import cache
+from pathlib import Path, PurePath
 from types import CodeType
 from typing import Any
 
@@ -29,28 +30,16 @@ from ._baseline import prune as prune_baseline
 from ._baseline import save as save_baseline
 from ._baseline import split as split_baseline
 from ._baseline import stale as stale_entries
-from ._detect import (
-    CALL_IN_TRANSACTION,
-    CARTESIAN_LOAD,
-    DEFAULT_THRESHOLD,
-    KINDS,
-    N_PLUS_ONE_KINDS,
-    WRITE_LOOP,
-    Finding,
-)
+from ._detect import DEFAULT_THRESHOLD, Finding
+from ._eager import uses
 from ._frames import AppFrame
+from ._kinds import KINDS, N_PLUS_ONE_KINDS, UNUSED_EAGER_LOAD, parse_kinds
 from ._recorder import Recorder
 from ._report import render_findings, render_statements
 from ._serialize import to_json, to_sarif
 from ._steps import TestSteps
-from .api import (
-    CallInTransactionError,
-    CartesianLoadError,
-    NPlusOneError,
-    QueryCountError,
-    QuerySpyError,
-    record,
-)
+from ._suite import Note, is_whole_suite, judge, notes_from
+from .api import QueryCountError, error_for, record
 
 __all__ = ["queryspy"]
 
@@ -59,10 +48,16 @@ _FINDINGS: pytest.StashKey[list[Finding]] = pytest.StashKey()
 _BASELINE: pytest.StashKey[set[BaselineEntry]] = pytest.StashKey()
 _FAIL_ON: pytest.StashKey[frozenset[str]] = pytest.StashKey()
 _LOST_WORKERS: pytest.StashKey[list[str]] = pytest.StashKey()
+_NOTES: pytest.StashKey[list[Note]] = pytest.StashKey()
+_DESELECTED: pytest.StashKey[bool] = pytest.StashKey()
+_IS_TEST_FILE: pytest.StashKey[Callable[[str], bool]] = pytest.StashKey()
+_WORKER_NOTES_KEY = "queryspy_notes"
+_WORKER_DESELECTED_KEY = "queryspy_deselected"
 _WORKER_OUTPUT_KEY = "queryspy_findings"
 """Where an xdist worker hands its findings to the controller, in
 ``config.workeroutput``; xdist ships that dict back when the worker finishes."""
 _N_PLUS_ONE = frozenset(N_PLUS_ONE_KINDS)
+_TEST_FOLDERS = frozenset({"test", "tests"})
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -92,6 +87,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help=(
             "Record only statements the ORM runs as SELECTs, as before 0.7: loops of "
             "Core statements and text() reads are not reported. Default false."
+        ),
+        default=False,
+    )
+    parser.addini(
+        "queryspy_test_loops",
+        type="bool",
+        help=(
+            "Also report a repeat whose loop is in the tests, such as a request per "
+            "case. Default false."
         ),
         default=False,
     )
@@ -143,9 +147,10 @@ def pytest_configure(config: pytest.Config) -> None:
         "per-test query budget and N+1 policy.",
     )
     try:
-        config.stash[_FAIL_ON] = _parse_fail_on(config.getini("queryspy_fail_on"))
+        config.stash[_FAIL_ON] = parse_kinds(config.getini("queryspy_fail_on"))
     except ValueError as error:
         raise pytest.UsageError(f"queryspy_fail_on: {error}") from None
+    config.stash[_IS_TEST_FILE] = _test_files(config)
     path = _baseline_path(config)
     _check_prune(config, path)
     if path is not None:
@@ -169,29 +174,6 @@ def _baseline_path(config: pytest.Config) -> Path | None:
     return None if raw is None else Path(str(raw))
 
 
-def _parse_fail_on(value: str | Iterable[str]) -> frozenset[str]:
-    """The finding kinds a ``fail_on`` value gates on.
-
-    ``none`` gates on nothing, ``n_plus_one`` on every kind of N+1, and anything
-    else is a comma-separated string or an iterable of kind names. An unknown name
-    raises ``ValueError``, so a typo cannot quietly turn the gate off.
-    """
-    names = value.split(",") if isinstance(value, str) else list(value)
-    kinds: set[str] = set()
-    for raw in names:
-        name = raw.strip()
-        if name in ("", "none"):
-            continue
-        if name == "n_plus_one":
-            kinds |= _N_PLUS_ONE
-        elif name in KINDS:
-            kinds.add(name)
-        else:
-            expected = ", ".join(("none", "n_plus_one", *KINDS))
-            raise ValueError(f"unknown value {name!r}; expected one of {expected}")
-    return frozenset(kinds)
-
-
 @dataclass(frozen=True)
 class _Policy:
     max_queries: int | None
@@ -202,13 +184,17 @@ class _Policy:
     orm_only: bool
     watched: frozenset[str]
     """The kinds that are only recorded when they are asked for by name."""
+    takes_notes: bool
+    """Whether the whole run is judged on what became of its eager loads."""
     collect: bool
     """Record even when nothing is enforced, because a report or a baseline
     needs the full picture: an entry nobody looked for is not a fixed one."""
 
     @property
     def active(self) -> bool:
-        return self.max_queries is not None or bool(self.fail_on) or self.collect
+        return (
+            self.max_queries is not None or bool(self.fail_on) or self.collect or self.takes_notes
+        )
 
 
 def _ini_budget(config: pytest.Config) -> int | None:
@@ -225,7 +211,7 @@ def _marker_fail_on(marker: pytest.Mark, fail_on: frozenset[str]) -> frozenset[s
     if marker.kwargs.get("allow_n_plus_one", False):
         return fail_on - _N_PLUS_ONE
     if "fail_on" in marker.kwargs:
-        return _parse_fail_on(marker.kwargs["fail_on"])
+        return parse_kinds(marker.kwargs["fail_on"])
     return fail_on
 
 
@@ -237,6 +223,9 @@ def _resolve_policy(item: pytest.Item) -> _Policy:
     threshold = DEFAULT_THRESHOLD
     # Watched even in a test exempted from it, or its baseline entries go stale.
     watched = fail_on - _N_PLUS_ONE
+    takes_notes = UNUSED_EAGER_LOAD in watched
+    # One test cannot tell that an eager load is unused, unless it says it can.
+    fail_on -= {UNUSED_EAGER_LOAD}
 
     marker = item.get_closest_marker(_MARKER)
     if marker is not None:
@@ -252,28 +241,10 @@ def _resolve_policy(item: pytest.Item) -> _Policy:
         capture_stacks=bool(config.getini("queryspy_capture_stacks")),
         orm_only=bool(config.getini("queryspy_orm_only")),
         watched=watched,
+        takes_notes=takes_notes,
         collect=config.getoption("--queryspy-report") is not None
         or _baseline_path(config) is not None,
     )
-
-
-def _options(watched: frozenset[str]) -> dict[str, Any]:
-    """What to ask ``record()`` for, so that it can find these kinds."""
-    return {
-        "external_calls": CALL_IN_TRANSACTION in watched,
-        "write_loops": WRITE_LOOP in watched,
-        "cartesian_loads": CARTESIAN_LOAD in watched,
-    }
-
-
-def _error_for(kinds: set[str]) -> type[QuerySpyError]:
-    if kinds & {*N_PLUS_ONE_KINDS, WRITE_LOOP}:
-        return NPlusOneError
-    if kinds == {CARTESIAN_LOAD}:
-        return CartesianLoadError
-    if kinds == {CALL_IN_TRANSACTION}:
-        return CallInTransactionError
-    return QuerySpyError
 
 
 def _enforce(
@@ -297,7 +268,27 @@ def _enforce(
     if baseline is not None:
         findings, _known = split_baseline(findings, baseline, root=root)
     if findings:
-        raise _error_for({finding.kind for finding in findings})("\n\n" + render_findings(findings))
+        raise error_for({finding.kind for finding in findings})("\n\n" + render_findings(findings))
+
+
+def _test_files(config: pytest.Config) -> Callable[[str], bool]:
+    """Tells the files that only support the tests from the application's: a
+    ``conftest.py``, and anything below a ``tests`` directory.
+
+    A test module outside of such a directory is not one of them. In a project
+    of one file the application is written there too.
+    """
+    root = config.rootpath
+
+    @cache
+    def is_test_file(filename: str) -> bool:
+        path = PurePath(filename)
+        return path.name == "conftest.py" or (
+            path.is_relative_to(root)
+            and not _TEST_FOLDERS.isdisjoint(path.relative_to(root).parts[:-1])
+        )
+
+    return is_test_file
 
 
 @contextmanager
@@ -308,11 +299,15 @@ def _follow(recorder: Recorder, item: pytest.Item) -> Iterator[None]:
     as one window.
     """
     function: Any = getattr(item, "function", None)
+    # Hypothesis runs the test from a function of its own, which it does not
+    # mark as a wrapper.
+    function = getattr(getattr(function, "hypothesis", None), "inner_test", function)
     code = getattr(inspect.unwrap(function), "__code__", None)
     if not isinstance(code, CodeType):
         yield
         return
-    recorder.steps = TestSteps(code)
+    recorder.steps = TestSteps(code, item.config.stash[_IS_TEST_FILE])
+    recorder.test_loops = bool(item.config.getini("queryspy_test_loops"))
     try:
         yield
     finally:
@@ -330,7 +325,7 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
             capture_stacks=policy.capture_stacks,
             keep_statements=policy.max_queries is not None,
             orm_only=policy.orm_only,
-            **_options(policy.watched),
+            kinds=policy.watched,
         ) as recorder,
         _follow(recorder, item),
     ):
@@ -338,6 +333,9 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
 
     root = str(item.config.rootpath)
     found = recorder.findings(threshold=policy.threshold)
+    if policy.takes_notes:
+        found = [finding for finding in found if finding.kind != UNUSED_EAGER_LOAD]
+        _notes(item.config).extend(notes_from(uses(recorder.eager_loads), item.nodeid))
     if policy.collect:
         _collected(item.config).extend(replace(finding, origin=item.nodeid) for finding in found)
     _enforce(recorder, policy, item.config.stash.get(_BASELINE, None), root)
@@ -346,6 +344,15 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
 
 def _collected(config: pytest.Config) -> list[Finding]:
     return config.stash.setdefault(_FINDINGS, [])
+
+
+def _notes(config: pytest.Config) -> list[Note]:
+    return config.stash.setdefault(_NOTES, [])
+
+
+def pytest_deselected(items: list[pytest.Item]) -> None:
+    if items:
+        items[0].config.stash[_DESELECTED] = True
 
 
 def _report_format(path: str, choice: str) -> str:
@@ -366,7 +373,7 @@ def _write_report(session: pytest.Session, findings: list[Finding], root: str) -
 
 
 def _handle_baseline(
-    session: pytest.Session, findings: list[Finding], root: str, exitstatus: int
+    session: pytest.Session, findings: list[Finding], root: str, exitstatus: int, *, judged: bool
 ) -> None:
     path = _baseline_path(session.config)
     if path is None:
@@ -378,7 +385,10 @@ def _handle_baseline(
         _note(reporter, f"queryspy: wrote {_entries(count)} to {path}")
         return
 
-    gone = stale_entries(session.config.stash[_BASELINE], findings, root=root)
+    known = session.config.stash[_BASELINE]
+    if not judged:
+        known = {entry for entry in known if entry.kind != UNUSED_EAGER_LOAD}
+    gone = stale_entries(known, findings, root=root)
     if not gone:
         return
     verb = "occurs" if len(gone) == 1 else "occur"
@@ -416,7 +426,12 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     config = session.config
     findings = _collected(config)
     if _is_xdist_worker(config):
-        config.workeroutput[_WORKER_OUTPUT_KEY] = [_encode(f) for f in findings]  # type: ignore[attr-defined]
+        output = config.workeroutput  # type: ignore[attr-defined]
+        output[_WORKER_OUTPUT_KEY] = [_encode(finding) for finding in findings]
+        output[_WORKER_NOTES_KEY] = [
+            {"finding": _encode(note.finding), "used": note.used} for note in _notes(config)
+        ]
+        output[_WORKER_DESELECTED_KEY] = config.stash.get(_DESELECTED, False)
         return
     root = str(config.rootpath)
     lost = config.stash.get(_LOST_WORKERS, [])
@@ -427,12 +442,33 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
             f"queryspy: {'worker' if len(lost) == 1 else 'workers'} {', '.join(lost)} "
             "stopped without reporting; findings from their tests are missing",
         )
+    judged = (
+        not lost
+        and exitstatus == pytest.ExitCode.OK
+        and is_whole_suite(config, deselected=config.stash.get(_DESELECTED, False))
+    )
+    if judged:
+        _judge(session, findings, reporter, root)
     _write_report(session, findings, root)
     if lost:
         if _baseline_path(config) is not None:
             _note(reporter, "queryspy: baseline left unchanged because the run is incomplete")
         return
-    _handle_baseline(session, findings, root, exitstatus)
+    _handle_baseline(session, findings, root, exitstatus, judged=judged)
+
+
+def _judge(session: pytest.Session, findings: list[Finding], reporter: Any, root: str) -> None:
+    """Report the eager loads that no test read, and fail the run for them."""
+    unread = judge(_notes(session.config))
+    findings.extend(unread)
+    if session.config.getoption("--queryspy-baseline-update"):
+        return
+    new, _known = split_baseline(unread, session.config.stash.get(_BASELINE, set()), root=root)
+    if not new:
+        return
+    _note(reporter, "\n\nqueryspy: no test reads what these queries load\n")
+    _note(reporter, render_findings(new))
+    session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def _is_xdist_worker(config: pytest.Config) -> bool:
@@ -456,6 +492,11 @@ def pytest_testnodedown(node: Any, error: object) -> None:
         return
     merged = _collected(config)
     merged.extend(_decode(item) for item in payload)
+    _notes(config).extend(
+        Note(_decode(note["finding"]), note["used"]) for note in output.get(_WORKER_NOTES_KEY, ())
+    )
+    if output.get(_WORKER_DESELECTED_KEY):
+        config.stash[_DESELECTED] = True
     # Workers finish in whatever order they finish; keep the report stable.
     # The sort is stable, so each test's own worst-first order survives.
     merged.sort(key=lambda finding: finding.origin or "")
@@ -506,9 +547,9 @@ def queryspy(request: pytest.FixtureRequest) -> Iterator[Recorder]:
     config = request.config
     capture = bool(config.getini("queryspy_capture_stacks"))
     orm_only = bool(config.getini("queryspy_orm_only"))
-    options = _options(config.stash[_FAIL_ON])
+    kinds = config.stash[_FAIL_ON]
     with (
-        record(capture_stacks=capture, orm_only=orm_only, **options) as recorder,
+        record(capture_stacks=capture, orm_only=orm_only, kinds=kinds) as recorder,
         _follow(recorder, request.node),
     ):
         yield recorder

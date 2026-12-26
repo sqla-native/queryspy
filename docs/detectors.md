@@ -2,7 +2,7 @@
 
 Three detectors find an N+1. They are applied in order of precision, and each
 **claims** the queries it explains, so the same round trips are never reported
-twice. Three more are [off until you name them](#turning-the-others-on).
+twice. Six more are [off until you name them](#turning-the-others-on).
 
 | Detector | Signal | Catches |
 | --- | --- | --- |
@@ -11,6 +11,9 @@ twice. Three more are [off until you name them](#turning-the-others-on).
 | `repeated_statement` | Identical SQL template repeated | Everything the ORM hooks cannot see |
 | [`write_loop`](#write_loop) | One write statement per row, repeated | An `INSERT`, `UPDATE` or `DELETE` per item, a `flush()` or `commit()` in a loop |
 | [`cartesian_load`](#cartesian_load) | Two collections joined into one query | `joinedload()` of two collections, whose rows multiply |
+| [`blocking_query`](#blocking_query) | A synchronous driver called in the thread of a running event loop | A sync `Session` inside an `async def` |
+| [`missing_index`](#missing_index) | The columns a query filters by, compared with the table's indexes | A lookup that reads the whole table |
+| [`unused_eager_load`](#unused_eager_load) | A relationship loaded by an option and never read | A `selectinload()` that nothing needs any more |
 | [`call_in_transaction`](#call_in_transaction) | An HTTP client is called while a transaction is open | A payment, an email or an S3 upload between a query and its commit |
 
 The default threshold is **2**: two identical round trips is already the N+1
@@ -120,12 +123,19 @@ paging and is missed.
 
 ```toml
 [tool.pytest.ini_options]
-queryspy_fail_on = "n_plus_one,write_loop,cartesian_load,call_in_transaction"
+queryspy_fail_on = "n_plus_one,write_loop,cartesian_load,blocking_query"
 ```
 
-Outside pytest, `record()` and both middlewares take `write_loops=True`,
-`cartesian_loads=True` and `external_calls=True`. The first two need a window that
-is not narrowed with `session=`.
+Outside pytest, `record()` and both middlewares take the same names:
+
+```python
+with record(kinds="write_loop,missing_index") as spy:
+    ...
+```
+
+`write_loops=True`, `cartesian_loads=True` and `external_calls=True` still work and
+name one kind each. All but `unused_eager_load` and `call_in_transaction` need a
+window that is not narrowed with `session=`.
 
 ## write_loop
 
@@ -178,6 +188,127 @@ collections inside a `selectinload()` count, and a chain such as
 collection and `contains_eager()` do not. One query is enough to report;
 `threshold` does not apply. It cannot know that two collections stay small, which is
 why it is off by default: wrap such a query in [`ignore()`](api.md).
+
+## blocking_query
+
+```python
+@app.get("/orders/{order_id}")
+async def show_order(order_id: int):
+    with Session(engine) as session:  # a synchronous engine
+        return session.get(Order, order_id)
+```
+
+An event loop does one thing at a time. While the driver waits for the database, no
+other request of this process moves, however many are waiting.
+
+```
+blocking query: async def show_order() holds up the event loop (1x)
+  triggered from app/orders.py:14 in show_order()
+  SELECT orders.id, orders.customer_id FROM orders WHERE orders.id = ?
+  fix: await it through an AsyncSession, or run the function that queries in a thread:
+  await asyncio.to_thread(...)
+```
+
+One statement is enough to report; `threshold` does not apply. It is reported when a
+synchronous driver runs in a thread whose event loop is running, under an `async def` of
+your application. These are left alone:
+
+- `asyncio.to_thread()`, an executor, and a plain `def` endpoint, which the framework
+  runs in a thread
+- async drivers, including what runs inside `run_sync()`
+- `create_all()` and `drop_all()`
+- a query that an `async def` test or one of its fixtures sends itself
+
+Loops other than asyncio's are not looked at.
+
+## missing_index
+
+```python
+select(Order).where(Order.customer_id == customer_id)  # no index on customer_id
+```
+
+It answers at once in a test, where the table holds ten rows. In production the
+database reads every order to find those of one customer.
+
+```
+missing index: no index starts with orders.customer_id (1x)
+  triggered from app/orders.py:22 in orders_of()
+  SELECT orders.id, orders.customer_id FROM orders WHERE orders.customer_id = ?
+  fix: index=True on orders.customer_id, and a migration that creates the index
+```
+
+It compares `=` and `IN` filters with the primary key, the unique constraints and the
+indexes of the table. No `EXPLAIN` is run: on a table of ten rows every database prefers
+to read them all. When the mapping knows of no fitting index, the database is asked
+once per table, because a migration may have created one. Your own event listeners
+see those questions; the query count and budgets do not.
+
+It stays quiet when any other filter of the query can use an index, and for:
+
+- `Boolean` and `Enum` columns, where an index rarely helps
+- an `OR`, a comparison with another column, `LIKE`, ranges and functions
+- a `LIMIT` over an indexed `ORDER BY`
+- views, and tables with an index on an expression
+- `text()` and statements a test sends itself
+
+What it cannot know is how large the table will be. A settings table with a dozen rows
+needs no index, which is why this is off by default: list it in the
+[baseline](baseline.md), or wrap the query in [`ignore()`](api.md).
+
+## unused_eager_load
+
+```python
+def customers(session):
+    return session.scalars(select(Customer).options(selectinload(Customer.orders)))
+```
+
+It costs a query and an object per order. When the page stops showing orders the option
+stays, because nothing breaks.
+
+```
+unused eager load: nothing read Customer.orders (4x)
+  triggered from app/customers.py:9 in customers()
+  SELECT customer.id, customer.name FROM customer
+  fix: drop the option that loads Customer.orders from this query, or pass it only
+  where the rows are read
+```
+
+### One verdict for the whole suite
+
+A function like this one serves many tests, and most of them look at something else. One
+test that ignores the orders proves nothing. So with `unused_eager_load` in
+`queryspy_fail_on` each test only takes notes, and the verdict comes at the end of the
+run: an eager load is reported when **no test** read it. The run then fails, although
+each of its tests passed.
+
+Only a run of the whole suite can say that. With a file, `-k`, `-m` or `testpaths`
+leaving tests out, or with a failed test, there is no verdict and the run says nothing
+about eager loads. Under pytest-xdist the notes of all workers are put together.
+
+To ask one test instead, name it in the marker. `record()` and the middlewares judge
+their own window too:
+
+```python
+@pytest.mark.queryspy(fail_on="unused_eager_load")
+def test_customer_page(client): ...
+```
+
+### What counts
+
+Reading, setting or deleting the attribute, `inspect(obj).attrs`, pickling, and a delete
+that cascades to it all count as a read. A relationship read for one row is used for all
+of them. These say nothing:
+
+- `lazy="selectin"` or `lazy="joined"` in the mapping: nobody wrote them in this query
+- `contains_eager()`, whose join may be there to filter
+- a relationship that was empty for every row
+- everything below a relationship that is itself unread: only the topmost is named
+
+Reading `obj.__dict__` directly is not seen. Two eager loads are missed: the ones
+chained below a `subqueryload()`, and the ones chained below a lazy load.
+
+SQLAlchemy has no event for reading an attribute, so this check
+[replaces two parts of it](design.md#the-one-patch) while it is on. No other check does.
 
 ## call_in_transaction
 
@@ -277,6 +408,20 @@ one step however many times it goes round, whether it is in the test or
 anywhere under one of its calls, so an endpoint that queries once per row is
 reported from a single request.
 
+A loop in the test itself is left out. A test that sends one request per case repeats
+the queries of the endpoint, and there is nothing in the application to fix:
+
+```python
+def test_every_status(client):
+    for status in ("open", "paid", "shipped"):
+        assert client.get(f"/orders?status={status}").status_code == 200
+```
+
+The same goes for a helper in `conftest.py` or below a `test` or `tests` directory. A
+helper in a test module outside of such a directory still counts as the application's.
+`queryspy_test_loops = true` reports these loops again. A loop inside a library, such as
+a serializer, that is called once per pass of a test's loop is missed.
+
 It holds when the query is not issued under the test's own stack: through
 `TestClient`, an async client, sync and async endpoints, and middleware that
 runs the app in a task of its own. If the test function cannot be found, for
@@ -305,6 +450,7 @@ these produce a finding:
 - statements that differ in shape, not only in their values
 - a probe repeated: `SELECT 1`, `SELECT now()`, a lock or session check
 - the same call made twice, one after the other, in a test or in the code it calls
+- a loop written in a test
 - pages of a result, and a long list of ids split into chunks
 - `refresh()` right after the flush that wrote the object
 - the `SELECT` the ORM runs by itself before a bulk `update()` or `delete()`

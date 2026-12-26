@@ -22,10 +22,11 @@ Two more work from records of their own and are off until asked for:
 ``write_loop``, the same thing done with writes, and ``cartesian_load``, one
 query that joins two collections side by side.
 
-The last, ``call_in_transaction``, is a different problem and works from its own
-records: calls to the outside world made while a transaction was open. One is
-enough to report. It is recorded only on request, and ``n_plus_one`` never means
-it.
+The others are different problems, and one of each is enough to report:
+``call_in_transaction``, a call to the outside world made while a transaction was
+open, ``blocking_query``, a query that stops the event loop, ``missing_index``, a
+lookup that reads a whole table, and ``unused_eager_load``. They are recorded only
+on request, and ``n_plus_one`` never means them.
 """
 
 from __future__ import annotations
@@ -37,40 +38,31 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from ._batches import is_batched
+from ._eager import EagerLoad, EagerUse, uses
+from ._kinds import CALL_IN_TRANSACTION, CARTESIAN_LOAD, KINDS, UNUSED_EAGER_LOAD, WRITE_LOOP
+from ._sql import render
 from ._writes import describe, writes_on_purpose
 
 if TYPE_CHECKING:
     # Import-time only: _recorder imports detect() at runtime, and routing this
     # edge through TYPE_CHECKING keeps that from being a cycle.
     from ._frames import AppFrame
-    from ._recorder import CallRecord, CartesianRecord, QueryRecord
+    from ._recorder import CallRecord, CartesianRecord, EventRecord, QueryRecord
 
-    EventRecord = CallRecord | CartesianRecord
+    Placed = CallRecord | CartesianRecord | EventRecord
 
 __all__ = [
-    "CALL_IN_TRANSACTION",
-    "CARTESIAN_LOAD",
-    "KINDS",
-    "N_PLUS_ONE_KINDS",
-    "WRITE_LOOP",
     "Finding",
     "detect",
     "detect_calls",
     "detect_cartesian",
+    "detect_events",
+    "detect_unused",
     "detect_writes",
     "is_probe",
     "normalize_literals",
+    "unused",
 ]
-
-N_PLUS_ONE_KINDS = ("lazy_load", "column_load", "repeated_statement")
-"""The kinds of N+1, in detector order: most precise first."""
-
-WRITE_LOOP = "write_loop"
-CARTESIAN_LOAD = "cartesian_load"
-CALL_IN_TRANSACTION = "call_in_transaction"
-
-KINDS = (*N_PLUS_ONE_KINDS, WRITE_LOOP, CARTESIAN_LOAD, CALL_IN_TRANSACTION)
-"""Every finding kind."""
 
 DEFAULT_THRESHOLD = 2
 """Two identical round trips is already the N+1 shape - one per parent row. A
@@ -151,6 +143,14 @@ def _build(kind: str, label: str, group: list[QueryRecord]) -> Finding:
     )
 
 
+AskedFor = Callable[[Any], bool]
+"""Whether a step is one the test comes back to by a loop of its own."""
+
+
+def _never(step: Any) -> bool:
+    return False
+
+
 def _collect(
     records: list[QueryRecord],
     candidates: list[int],
@@ -159,6 +159,7 @@ def _collect(
     threshold: int,
     claimed: set[int],
     by_step: bool,
+    asked_for: AskedFor,
     is_deliberate: Callable[[list[QueryRecord]], bool] = lambda group: False,
 ) -> list[Finding]:
     """Group ``candidates`` (indices into ``records``) and emit findings.
@@ -168,7 +169,8 @@ def _collect(
 
     With ``by_step`` a group is counted within each step of the test, and one
     that repeats in several steps is still one finding, described by the step
-    where it repeats most. A group that ``is_deliberate`` is not reported.
+    where it repeats most. Two groups that repeat are not reported: one from a
+    step the test has ``asked_for`` in a loop, and one that ``is_deliberate``.
     """
     grouped: dict[str, dict[Any, list[int]]] = defaultdict(lambda: defaultdict(list))
     for index in candidates:
@@ -180,8 +182,10 @@ def _collect(
     for label, steps in grouped.items():
         repeated = [
             indices
-            for indices in steps.values()
-            if len(indices) >= threshold and not is_deliberate([records[i] for i in indices])
+            for step, indices in steps.items()
+            if len(indices) >= threshold
+            and not asked_for(step)
+            and not is_deliberate([records[i] for i in indices])
         ]
         if not repeated:
             continue
@@ -214,7 +218,11 @@ def _statement_key(record: QueryRecord) -> str | None:
 
 
 def detect(
-    records: list[QueryRecord], *, threshold: int = DEFAULT_THRESHOLD, by_step: bool = False
+    records: list[QueryRecord],
+    *,
+    threshold: int = DEFAULT_THRESHOLD,
+    by_step: bool = False,
+    asked_for: AskedFor = _never,
 ) -> list[Finding]:
     """Return every problem visible in one recording window, worst first.
 
@@ -227,9 +235,11 @@ def detect(
     claimed: set[int] = set()
     everything = list(range(len(records)))
 
-    findings = _collect(records, everything, "lazy_load", _lazy_key, threshold, claimed, by_step)
+    findings = _collect(
+        records, everything, "lazy_load", _lazy_key, threshold, claimed, by_step, asked_for
+    )
     findings += _collect(
-        records, everything, "column_load", _column_key, threshold, claimed, by_step
+        records, everything, "column_load", _column_key, threshold, claimed, by_step, asked_for
     )
 
     remaining = [i for i in everything if i not in claimed]
@@ -241,6 +251,7 @@ def detect(
         threshold,
         claimed,
         by_step,
+        asked_for,
         _pages_or_chunks,
     )
 
@@ -248,7 +259,13 @@ def detect(
     return findings
 
 
-def detect_writes(records: list[QueryRecord], *, threshold: int, by_step: bool) -> list[Finding]:
+def detect_writes(
+    records: list[QueryRecord],
+    *,
+    threshold: int,
+    by_step: bool,
+    asked_for: AskedFor = _never,
+) -> list[Finding]:
     """One finding per statement that wrote its rows one at a time."""
     findings = _collect(
         records,
@@ -258,24 +275,50 @@ def detect_writes(records: list[QueryRecord], *, threshold: int, by_step: bool) 
         threshold,
         set(),
         by_step,
+        asked_for,
         writes_on_purpose,
     )
     return [replace(finding, label=describe(finding.sql)) for finding in findings]
 
 
-def detect_calls(records: Iterable[EventRecord]) -> list[Finding]:
+def detect_calls(records: Iterable[CallRecord]) -> list[Finding]:
     """One finding per host and place in the code that calls it."""
     return _by_place(CALL_IN_TRANSACTION, records)
 
 
-def detect_cartesian(records: Iterable[EventRecord]) -> list[Finding]:
+def detect_cartesian(records: Iterable[CartesianRecord]) -> list[Finding]:
     """One finding per set of collections and place in the code that loads them."""
     return _by_place(CARTESIAN_LOAD, records)
 
 
-def _by_place(kind: str, records: Iterable[EventRecord]) -> list[Finding]:
+def detect_events(records: Iterable[EventRecord]) -> list[Finding]:
+    """One finding per kind, label and place in the code."""
+    kinds: dict[str, list[EventRecord]] = defaultdict(list)
+    for record in records:
+        kinds[record.kind].append(record)
+    return [finding for kind in KINDS for finding in _by_place(kind, kinds[kind])]
+
+
+def detect_unused(loads: Iterable[EagerLoad]) -> list[Finding]:
+    """One finding per relationship and place that loaded it for nothing."""
+    return [unused(use) for use in uses(loads) if not use.used]
+
+
+def unused(use: EagerUse) -> Finding:
+    """What to report about ``use``. The statement is only written out where
+    there is something to report."""
+    return Finding(
+        kind=UNUSED_EAGER_LOAD,
+        label=use.label,
+        count=use.count,
+        sql="" if use.used else render(use.statement),
+        frame=use.frame,
+    )
+
+
+def _by_place(kind: str, records: Iterable[Placed]) -> list[Finding]:
     """Findings of a kind that is a problem the first time it happens."""
-    grouped: dict[tuple[str, str | None, str | None], list[EventRecord]] = defaultdict(list)
+    grouped: dict[tuple[str, str | None, str | None], list[Placed]] = defaultdict(list)
     for record in records:
         frame = record.frame
         file, function = (None, None) if frame is None else (frame.filename, frame.function)
