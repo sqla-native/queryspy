@@ -68,15 +68,17 @@ Queries there are still counted — only detection is suppressed.
 ## What it catches
 
 Three detectors find an N+1. They are applied in order of precision, and each
-claims the queries it explains, so nothing is reported twice. A fourth finds HTTP
-requests sent while a transaction is open.
+claims the queries it explains, so nothing is reported twice. Three more are off
+until you name them in `queryspy_fail_on`.
 
 | Detector | Catches |
 |---|---|
 | `lazy_load` | A relationship lazily loaded once per parent row |
 | `column_load` | A deferred column, or an attribute refreshed after commit, loaded per instance |
 | `repeated_statement` | The same statement executed N times — a `session.get()` loop, parents fetched one at a time, a Core `connection.execute()` or `text()` query in a loop, anything the ORM hooks cannot see |
-| `call_in_transaction` | A `requests`, `urllib3`, `httpx` or `aiohttp` call between a query and its commit, which keeps the connection and any row locks until the other side answers. [Off until you name it](https://sqla-native.github.io/queryspy/detectors/#call_in_transaction) |
+| [`write_loop`](https://sqla-native.github.io/queryspy/detectors/#write_loop) | An `INSERT`, `UPDATE` or `DELETE` per row, or a `flush()` or `commit()` in a loop |
+| [`cartesian_load`](https://sqla-native.github.io/queryspy/detectors/#cartesian_load) | Two collections joined into one query, which returns a row for every pair of their items |
+| [`call_in_transaction`](https://sqla-native.github.io/queryspy/detectors/#call_in_transaction) | A `requests`, `urllib3`, `httpx` or `aiohttp` call between a query and its commit, which keeps the connection and any row locks until the other side answers |
 
 The third matters more than it looks. A loop of `await session.get(User, uid)`
 is not an ORM lazy load at all — no relationship-load hook will ever fire for
@@ -224,7 +226,7 @@ exception is never masked.
 | `queryspy_budget = 10` | Maximum statements per test; a failure lists the statements in order |
 | `queryspy_fail_on = n_plus_one` | The ini equivalent of `--queryspy-strict` |
 | `queryspy_fail_on = lazy_load,column_load` | Fail only on the listed finding kinds |
-| `queryspy_fail_on = n_plus_one,call_in_transaction` | Also fail on an HTTP request inside an open transaction |
+| `queryspy_fail_on = n_plus_one,write_loop,cartesian_load,call_in_transaction` | Also fail on the kinds that are off by default |
 | `queryspy_capture_stacks = false` | Skip source attribution |
 | `queryspy_orm_only = true` | Report only ORM loops, as before 0.7 |
 | `queryspy` fixture | A live recorder, for tests that want to inspect queries themselves |

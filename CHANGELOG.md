@@ -6,6 +6,42 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`write_loop`: rows written one statement at a time.** An `INSERT`, `UPDATE` or
+  `DELETE` per item, or a `flush()` or `commit()` in a loop, through the ORM, Core,
+  `text()` or `exec_driver_sql()`. A savepoint per row, many rows per statement and a
+  purge repeated until nothing is left are not reported.
+- **`cartesian_load`: two collections joined into one query**, which returns a row for
+  every pair of their items. It reports what SQLAlchemy joined, so `lazy="joined"` on
+  the mapping counts too. On its own it raises the new `CartesianLoadError`.
+
+  Both are off until asked for: name them in `queryspy_fail_on` or the marker's
+  `fail_on=`, or pass `write_loops=True` and `cartesian_loads=True` to `record()` or
+  to either middleware.
+- A loop of `exec_driver_sql()` reads is a `repeated_statement`.
+
+### Changed
+
+- **Under pytest a repeat has to come from one place in your code, not only from one
+  call in the test.** Two queries on two lines of a function the test calls once are no
+  longer a loop. A window you open yourself with `record()` or `no_n_plus_one()` still
+  counts over the whole block.
+- **Recording costs less.** Each shape of statement is rendered once instead of once per
+  record.
+
+### Fixed
+
+These were reported and are correct code:
+
+- pages of a result, by `OFFSET` or by key, and a long list of ids split into chunks
+- the queries `selectinload()` and `subqueryload()` run, when there are enough parents
+  to split them or two relationships load the same table
+- a relationship mapped as eager, reloaded by `refresh()` or with an expired object,
+  which was called a lazy load
+- `refresh()` of an object right after the flush that wrote it
+- the `SELECT` the ORM runs by itself before a bulk `update()` or `delete()`
+
 ## [0.10.0] - 2026-12-25
 
 ### Added

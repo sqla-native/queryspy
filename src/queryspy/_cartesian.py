@@ -30,7 +30,7 @@ def _collections(compile_state: Any) -> dict[Any, list[_Path]]:
     for key in getattr(compile_state, "attributes", ()):
         match key:
             case (str(kind), (entity, *_, relationship) as path) if kind == _JOINED:
-                if relationship.uselist:
+                if getattr(relationship, "uselist", False):
                     found[entity].append(path)
     return found
 

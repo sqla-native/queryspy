@@ -65,6 +65,7 @@ def test_admin_report(session): ...
 | `queryspy_fail_on = n_plus_one` | The ini equivalent of `--queryspy-strict` |
 | `queryspy_fail_on = lazy_load,column_load` | Fail only on the listed finding kinds (see below) |
 | `queryspy_fail_on = n_plus_one,call_in_transaction` | Also fail on an HTTP request sent while a [transaction is open](detectors.md#call_in_transaction) |
+| `queryspy_fail_on = n_plus_one,write_loop,cartesian_load` | Also fail on [rows written one at a time](detectors.md#write_loop) and on [two collections joined in one query](detectors.md#cartesian_load) |
 | `queryspy_budget = 10` | Maximum statements per test |
 | `queryspy_capture_stacks = false` | Skip source attribution |
 | `queryspy_orm_only = true` | Record only what the ORM runs as a `SELECT`, the scope before 0.7: loops of Core statements and `text()` reads are not reported |
@@ -82,8 +83,9 @@ queryspy_budget = 25
 
 `queryspy_fail_on` also takes a comma-separated list of
 [finding kinds](detectors.md): `lazy_load`, `column_load`,
-`repeated_statement` and `call_in_transaction`. Only those fail a test; the others are still recorded,
-so they show up in a report and can be baselined.
+`repeated_statement`, `write_loop`, `cartesian_load` and `call_in_transaction`.
+Only those fail a test. The first three are recorded either way, so they show up in
+a report and can be baselined; the others are recorded only once they are named.
 
 ```toml
 [tool.pytest.ini_options]

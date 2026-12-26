@@ -23,6 +23,15 @@ why it rotted, and it is the first rule below.
   need reaching into `sqlalchemy.orm.*` privates, the feature is wrong, not the
   rule.
 
+  **Reading an attribute is allowed where its absence only makes queryspy say less
+  or cost more**; patching never is. Five places read an attribute
+  SQLAlchemy does not document: a statement's cache key (`_sql.py`), its limit and
+  offset (`_batches.py`), the rows of a multi-row `VALUES` (`_writes.py`), the
+  object being refreshed (`_recorder.py`) and the relationships a compiled query
+  joined (`_cartesian.py`). Each must work on the oldest and the newest supported
+  SQLAlchemy, and must fall back to the behaviour without it when the attribute is
+  missing. A sixth needs a line here.
+
 - **HTTP clients are the one thing queryspy wraps** (`_clients.py`), only for
   `call_in_transaction`, only while a window asks for it, and one documented
   method per client where the client has one. None of them has a hook that covers
@@ -141,7 +150,12 @@ Every one of these must stay silent: a single query, `selectinload`,
 `lazy="selectin"` loaded over a batch of parents, bulk inserts, autoflush
 INSERTs preceding a SELECT, a repeated probe: a statement with no `FROM`
 and no bound parameter, such as `SELECT 1`, which cannot depend on an item, and
-the same call made twice in sequence in a test. For `call_in_transaction`: a call
+the same call made twice in sequence, in a test or in the code it calls, pages of a
+result, chunks of one long list, a `refresh()` of what the last flush wrote, and the
+`SELECT` the ORM runs before a bulk write. For `write_loop`: one flush, many rows per
+statement, a savepoint per row, a purge repeated until nothing is left. For
+`cartesian_load`: a chain, a scalar next to a collection, `contains_eager()`. For
+`call_in_transaction`: a call
 outside the transaction, a commit under a test's rollback transaction, a call
 after rows the test itself inserted, an in-process test client, this machine, and
 a driver that speaks HTTP.
@@ -179,8 +193,9 @@ the one ecosystem that already has working tools.
   `assertNumQueries` counts.
 - `no_n_plus_one()` — fails on any N+1.
 - `no_calls_in_transaction()` — fails on an HTTP request sent while a transaction
-  is open. `call_in_transaction` is never part of `n_plus_one` or
-  `--queryspy-strict`: a suite turns it on by name.
+  is open. `write_loop`, `cartesian_load` and `call_in_transaction` are never part
+  of `n_plus_one` or `--queryspy-strict`: a suite turns them on by name, and they are
+  recorded only then.
 - `Recorder.findings(threshold=...)` / `Recorder.query_count`.
 - pytest: the `queryspy` fixture, `@pytest.mark.queryspy(...)`,
   `--queryspy-strict`, the `--queryspy-baseline` options (`-update` may add
