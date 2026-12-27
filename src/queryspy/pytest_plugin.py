@@ -12,13 +12,11 @@ that uses neither pays nothing.
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Callable, Generator, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path, PurePath
-from types import CodeType
 from typing import Any
 
 import pytest
@@ -39,8 +37,9 @@ from ._loads import uses
 from ._recorder import Recorder
 from ._report import render_findings, render_statements
 from ._serialize import to_json, to_sarif
-from ._steps import TestSteps
-from ._suite import Note, is_whole_suite, judge, notes_from
+from ._set_up import SetUps, once_each
+from ._steps import code_of, following
+from ._suite import Note, is_whole_suite, judge, marked_at, notes_from, of_no_use, says
 from ._unittest import has_a_context_of_its_own, leave_out_the_set_up
 from ._windows import adopting_threads
 from .api import QueryCountError, error_for, record
@@ -53,9 +52,14 @@ _BASELINE: pytest.StashKey[set[BaselineEntry]] = pytest.StashKey()
 _FAIL_ON: pytest.StashKey[frozenset[str]] = pytest.StashKey()
 _LOST_WORKERS: pytest.StashKey[list[str]] = pytest.StashKey()
 _NOTES: pytest.StashKey[list[Note]] = pytest.StashKey()
+_SET_UPS: pytest.StashKey[SetUps] = pytest.StashKey()
+_HIDING: pytest.StashKey[list[tuple[str, bool]]] = pytest.StashKey()
+"""Every ``ignore()`` and exemption that a test came by, and whether it hid something."""
 _DESELECTED: pytest.StashKey[bool] = pytest.StashKey()
 _IS_TEST_FILE: pytest.StashKey[Callable[[str], bool]] = pytest.StashKey()
 _WORKER_NOTES_KEY = "queryspy_notes"
+_WORKER_SET_UPS_KEY = "queryspy_set_ups"
+_WORKER_HIDING_KEY = "queryspy_hiding"
 _WORKER_DESELECTED_KEY = "queryspy_deselected"
 _WORKER_PARTS_KEY = "queryspy_lost_parts"
 _WORKER_OUTPUT_KEY = "queryspy_findings"
@@ -101,6 +105,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help=(
             "Also report a repeat whose loop is in the tests, such as a request per "
             "case. Default false."
+        ),
+        default=False,
+    )
+    parser.addini(
+        "queryspy_fixtures",
+        type="bool",
+        help=(
+            "Also check what fixtures and setUp() do, and fail the run for what they "
+            "repeat. Default false."
         ),
         default=False,
     )
@@ -160,6 +173,29 @@ def pytest_configure(config: pytest.Config) -> None:
     _check_prune(config, path)
     if path is not None:
         config.stash[_BASELINE] = load_baseline(path)
+    if config.getini("queryspy_fixtures") and (_session_fail_on(config) or _collects(config)):
+        config.stash[_SET_UPS] = _set_ups(config)
+        config.pluginmanager.register(config.stash[_SET_UPS], "queryspy-set-ups")
+
+
+def _set_ups(config: pytest.Config) -> SetUps:
+    return SetUps(
+        root=str(config.rootpath),
+        is_test_file=config.stash[_IS_TEST_FILE],
+        test_loops=bool(config.getini("queryspy_test_loops")),
+        window={
+            "capture_stacks": bool(config.getini("queryspy_capture_stacks")),
+            "orm_only": bool(config.getini("queryspy_orm_only")),
+            # What a fixture loads is read by the test, after this window.
+            "kinds": _session_fail_on(config) - _N_PLUS_ONE - SUITE_KINDS,
+        },
+        hiding=_hiding(config),
+    )
+
+
+def _collects(config: pytest.Config) -> bool:
+    """Whether a report or a baseline needs what is found, enforced or not."""
+    return config.getoption("--queryspy-report") is not None or _baseline_path(config) is not None
 
 
 def _check_prune(config: pytest.Config, path: Path | None) -> None:
@@ -191,6 +227,8 @@ class _Policy:
     """The kinds that are only recorded when they are asked for by name."""
     takes_notes: bool
     """Whether the whole run is judged on what became of what its queries loaded."""
+    exempt: bool
+    """Whether a marker lets this test have an N+1 that would fail it otherwise."""
     collect: bool
     """Record even when nothing is enforced, because a report or a baseline
     needs the full picture: an entry nobody looked for is not a fixed one."""
@@ -198,7 +236,11 @@ class _Policy:
     @property
     def active(self) -> bool:
         return (
-            self.max_queries is not None or bool(self.fail_on) or self.collect or self.takes_notes
+            self.max_queries is not None
+            or bool(self.fail_on)
+            or self.collect
+            or self.takes_notes
+            or self.exempt
         )
 
 
@@ -232,8 +274,12 @@ def _resolve_policy(item: pytest.Item) -> _Policy:
     # One test cannot tell that nothing reads what it loads, unless it says it can.
     fail_on -= SUITE_KINDS
 
+    exempt = False
     marker = item.get_closest_marker(_MARKER)
     if marker is not None:
+        exempt = marker.kwargs.get("allow_n_plus_one", False) and not fail_on.isdisjoint(
+            _N_PLUS_ONE
+        )
         max_queries = marker.kwargs.get("max_queries", max_queries)
         threshold = marker.kwargs.get("threshold", threshold)
         fail_on = _marker_fail_on(marker, fail_on)
@@ -247,8 +293,8 @@ def _resolve_policy(item: pytest.Item) -> _Policy:
         orm_only=bool(config.getini("queryspy_orm_only")),
         watched=watched,
         takes_notes=takes_notes,
-        collect=config.getoption("--queryspy-report") is not None
-        or _baseline_path(config) is not None,
+        exempt=exempt,
+        collect=_collects(config),
     )
 
 
@@ -296,27 +342,15 @@ def _test_files(config: pytest.Config) -> Callable[[str], bool]:
     return is_test_file
 
 
-@contextmanager
-def _follow(recorder: Recorder, item: pytest.Item) -> Iterator[None]:
-    """Count repeats within each step of ``item``'s test function.
-
-    An item with no Python function of its own, such as a doctest, is recorded
-    as one window.
-    """
-    function: Any = getattr(item, "function", None)
-    # Hypothesis runs the test from a function of its own, which it does not
-    # mark as a wrapper.
-    function = getattr(getattr(function, "hypothesis", None), "inner_test", function)
-    code = getattr(inspect.unwrap(function), "__code__", None)
-    if not isinstance(code, CodeType):
-        yield
-        return
-    recorder.steps = TestSteps(code, item.config.stash[_IS_TEST_FILE])
-    recorder.test_loops = bool(item.config.getini("queryspy_test_loops"))
-    try:
-        yield
-    finally:
-        recorder.steps.close()
+def _follow(recorder: Recorder, item: pytest.Item) -> AbstractContextManager[None]:
+    """Count repeats within each step of ``item``'s test function."""
+    config = item.config
+    return following(
+        recorder,
+        code_of(getattr(item, "function", None)),
+        config.stash[_IS_TEST_FILE],
+        test_loops=bool(config.getini("queryspy_test_loops")),
+    )
 
 
 @pytest.hookimpl(wrapper=True)
@@ -326,7 +360,8 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
         return (yield)
 
     case = getattr(item, "instance", None)
-    leave_out_the_set_up(case)
+    set_ups = item.config.stash.get(_SET_UPS, None)
+    leave_out_the_set_up(case, *(() if set_ups is None else (set_ups.check,)))
     with (
         record(
             capture_stacks=policy.capture_stacks,
@@ -346,8 +381,24 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
         _notes(item.config).extend(notes_from(uses(recorder.loads), item.nodeid))
     if policy.collect:
         _collected(item.config).extend(replace(finding, origin=item.nodeid) for finding in found)
+    _note_what_was_hidden(item, recorder, policy, found, root)
     _enforce(recorder, policy, item.config.stash.get(_BASELINE, None), root)
     return result
+
+
+def _note_what_was_hidden(
+    item: pytest.Item, recorder: Recorder, policy: _Policy, found: list[Finding], root: str
+) -> None:
+    hiding = _hiding(item.config)
+    if policy.exempt:
+        needed = any(finding.kind in _N_PLUS_ONE for finding in found)
+        hiding.append((f"allow_n_plus_one=True on {marked_at(item)}", needed))
+    judged = recorder.judged_ignores(threshold=policy.threshold)
+    hiding.extend((says(block, root), of_use) for block, of_use in judged.items())
+
+
+def _hiding(config: pytest.Config) -> list[tuple[str, bool]]:
+    return config.stash.setdefault(_HIDING, [])
 
 
 def _collected(config: pytest.Config) -> list[Finding]:
@@ -439,6 +490,8 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         output[_WORKER_NOTES_KEY] = [
             {"finding": _encode(note.finding), "used": note.used} for note in _notes(config)
         ]
+        output[_WORKER_SET_UPS_KEY] = [_encode(finding) for finding in _from_set_ups(config)]
+        output[_WORKER_HIDING_KEY] = [list(note) for note in _hiding(config)]
         output[_WORKER_DESELECTED_KEY] = config.stash.get(_DESELECTED, False)
         output[_WORKER_PARTS_KEY] = [part.name for part in lost_parts()]
         return
@@ -450,8 +503,10 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         and exitstatus == pytest.ExitCode.OK
         and is_whole_suite(config, deselected=config.stash.get(_DESELECTED, False))
     )
+    _report_set_ups(session, findings, reporter, root)
     if judged:
         _judge(session, findings, reporter, root)
+        _say_what_hides_nothing(config, reporter)
     _write_report(session, findings, root)
     if incomplete:
         if _baseline_path(config) is not None:
@@ -481,18 +536,61 @@ def _say_what_is_missing(config: pytest.Config, reporter: Any) -> bool:
     return bool(workers or parts)
 
 
+def _from_set_ups(config: pytest.Config) -> list[Finding]:
+    set_ups = config.stash.get(_SET_UPS, None)
+    return [] if set_ups is None else once_each(set_ups.found)
+
+
+def _report_set_ups(
+    session: pytest.Session, findings: list[Finding], reporter: Any, root: str
+) -> None:
+    """Report what fixtures repeat, and fail the run for the kinds that fail a test."""
+    found = _from_set_ups(session.config)
+    if not found:
+        return
+    findings.extend(found)
+    fail_on = _session_fail_on(session.config)
+    _fail_the_run(
+        session,
+        [finding for finding in found if finding.kind in fail_on],
+        "found in what runs before the tests",
+        reporter,
+        root,
+    )
+
+
 def _judge(session: pytest.Session, findings: list[Finding], reporter: Any, root: str) -> None:
     """Report what is loaded and no test reads, and fail the run for them."""
     unread = judge(_notes(session.config))
     findings.extend(unread)
-    if session.config.getoption("--queryspy-baseline-update"):
+    _fail_the_run(session, unread, "no test reads what these queries load", reporter, root)
+
+
+def _fail_the_run(
+    session: pytest.Session, found: list[Finding], headline: str, reporter: Any, root: str
+) -> None:
+    """For findings that belong to no single test."""
+    config = session.config
+    if config.getoption("--queryspy-baseline-update"):
         return
-    new, _known = split_baseline(unread, session.config.stash.get(_BASELINE, set()), root=root)
+    new, _known = split_baseline(found, config.stash.get(_BASELINE, set()), root=root)
     if not new:
         return
-    _note(reporter, "\n\nqueryspy: no test reads what these queries load\n")
+    _note(reporter, f"\n\nqueryspy: {headline}\n")
     _note(reporter, render_findings(new))
-    session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    if session.exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def _say_what_hides_nothing(config: pytest.Config, reporter: Any) -> None:
+    """Name what can be deleted. It fails nothing: code that no longer needs an
+    ``ignore()`` got better, not worse."""
+    idle = of_no_use(_hiding(config))
+    if not idle:
+        return
+    _note(reporter, "\n\nqueryspy: nothing to hide in this run, so these can go:")
+    for what in idle:
+        _note(reporter, f"  - {what}")
 
 
 def _is_xdist_worker(config: pytest.Config) -> bool:
@@ -519,6 +617,9 @@ def pytest_testnodedown(node: Any, error: object) -> None:
     _notes(config).extend(
         Note(_decode(note["finding"]), note["used"]) for note in output.get(_WORKER_NOTES_KEY, ())
     )
+    if _SET_UPS in config.stash:
+        config.stash[_SET_UPS].found.extend(map(_decode, output.get(_WORKER_SET_UPS_KEY, ())))
+    _hiding(config).extend((what, of_use) for what, of_use in output.get(_WORKER_HIDING_KEY, ()))
     note_lost(output.get(_WORKER_PARTS_KEY, ()))
     if output.get(_WORKER_DESELECTED_KEY):
         config.stash[_DESELECTED] = True

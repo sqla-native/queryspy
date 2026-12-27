@@ -35,12 +35,13 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from ._batches import is_batched
+from ._batches import is_batched, is_one_question
 from ._kinds import CALL_IN_TRANSACTION, CARTESIAN_LOAD, KINDS, WRITE_LOOP
 from ._loads import Use, uses
+from ._purpose import splits_a_list, waits_for_an_answer
 from ._reads import Load
 from ._sql import render
 from ._writes import describe, writes_on_purpose
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
     # edge through TYPE_CHECKING keeps that from being a cycle.
     from ._frames import AppFrame
     from ._recorder import CallRecord, CartesianRecord, EventRecord, QueryRecord
+    from ._windows import Ignore
 
     Placed = CallRecord | CartesianRecord | EventRecord
 
@@ -61,6 +63,7 @@ __all__ = [
     "detect_events",
     "detect_unused",
     "detect_writes",
+    "ignores_of_use",
     "is_probe",
     "normalize_literals",
     "unused",
@@ -153,48 +156,74 @@ def _never(step: Any) -> bool:
     return False
 
 
-def _collect(
-    records: list[QueryRecord],
-    candidates: list[int],
-    kind: str,
-    key: Callable[[QueryRecord], str | None],
-    threshold: int,
-    claimed: set[int],
-    by_step: bool,
-    asked_for: AskedFor,
-    is_deliberate: Callable[[list[QueryRecord]], bool] = lambda group: False,
-) -> list[Finding]:
-    """Group ``candidates`` (indices into ``records``) and emit findings.
+@dataclass
+class _Repeats:
+    """One search for what repeats among ``records``, from the most precise kind to
+    the least. A record that one kind explains is claimed, and no later kind looks at it.
 
-    Every index in an emitted group is added to ``claimed`` so a later, less
-    precise detector does not report the same queries again.
-
-    With ``by_step`` a group is counted within each step of the test, and one
-    that repeats in several steps is still one finding, described by the step
-    where it repeats most. Two groups that repeat are not reported: one from a
-    step the test has ``asked_for`` in a loop, and one that ``is_deliberate``.
+    With ``by_step`` a group is counted within each step of the test, and one that
+    repeats in several steps is still one finding, described by the step where it repeats
+    most. Two groups that repeat are not reported: one from a step the test has
+    ``asked_for`` in a loop, and one that is deliberate.
     """
-    grouped: dict[str, dict[Any, list[int]]] = defaultdict(lambda: defaultdict(list))
-    for index in candidates:
-        group_key = key(records[index])
-        if group_key is not None:
-            grouped[group_key][records[index].step if by_step else None].append(index)
 
-    findings: list[Finding] = []
-    for label, steps in grouped.items():
-        groups = [
-            indices
-            for step, indices in steps.items()
-            if len(indices) >= threshold and not asked_for(step)
-        ]
-        excused = [group for group in groups if is_deliberate([records[i] for i in group])]
-        claimed.update(*excused)
-        repeated = [group for group in groups if group not in excused]
-        if not repeated:
-            continue
-        findings.append(_build(kind, label, [records[i] for i in max(repeated, key=len)]))
-        claimed.update(*repeated)
-    return findings
+    records: list[QueryRecord]
+    threshold: int
+    by_step: bool
+    asked_for: AskedFor
+    heeds_ignores: bool = True
+    claimed: set[int] = field(default_factory=set)
+    of_use: set[Ignore] = field(default_factory=set)
+    """The ``ignore()`` blocks around what was found, for a search that does not heed them."""
+
+    def find(
+        self,
+        kind: str,
+        key: Callable[[QueryRecord], str | None],
+        is_deliberate: Callable[[list[QueryRecord]], bool],
+    ) -> list[Finding]:
+        findings: list[Finding] = []
+        for label, steps in self._group(kind, key).items():
+            groups = [
+                indices
+                for step, indices in steps.items()
+                if len(indices) >= self.threshold and not self.asked_for(step)
+            ]
+            excused = [group for group in groups if is_deliberate(self._at(group))]
+            self.claimed.update(*excused)
+            repeated = [group for group in groups if group not in excused]
+            if not repeated:
+                continue
+            findings.append(_build(kind, label, self._at(max(repeated, key=len))))
+            self.claimed.update(*repeated)
+            for group in repeated:
+                self.of_use.update(
+                    block
+                    for record in self._at(group)
+                    for block in record.ignores
+                    if kind in block.kinds
+                )
+        return findings
+
+    def _group(
+        self, kind: str, key: Callable[[QueryRecord], str | None]
+    ) -> dict[str, dict[Any, list[int]]]:
+        grouped: dict[str, dict[Any, list[int]]] = defaultdict(lambda: defaultdict(list))
+        for index, record in enumerate(self.records):
+            label = None if index in self.claimed else key(record)
+            if label is None:
+                continue
+            if self.heeds_ignores and any(kind in block.kinds for block in record.ignores):
+                # Before grouping, so an ignored block cannot even contribute to the
+                # count that pushes another group over the threshold. And claimed: a
+                # less precise kind would only give the same thing another name.
+                self.claimed.add(index)
+                continue
+            grouped[label][record.step if self.by_step else None].append(index)
+        return grouped
+
+    def _at(self, indices: list[int]) -> list[QueryRecord]:
+        return [self.records[index] for index in indices]
 
 
 def _lazy_key(record: QueryRecord) -> str | None:
@@ -217,8 +246,19 @@ def _once_for_one_parent(group: list[QueryRecord]) -> bool:
     return len(parents) == 2 and None is not parents[0] == parents[1]
 
 
-def _pages_or_chunks(group: list[QueryRecord]) -> bool:
-    return is_batched((record.statement, record.parameters) for record in group)
+def _on_purpose(group: list[QueryRecord]) -> bool:
+    """Whether one statement repeats because the work is done that way: a page or a
+    piece of a list at a time, or until its answer changes."""
+    runs = [(record.statement, record.parameters) for record in group]
+    if is_batched(runs, lambda: splits_a_list(group)):
+        return True
+    return is_one_question(runs) and waits_for_an_answer(group)
+
+
+def _waits_for_one_object(group: list[QueryRecord]) -> bool:
+    """Whether one object is refreshed until it is what the application waits for."""
+    keys = {record.parent for record in group}
+    return len(keys) == 1 and keys != {None} and waits_for_an_answer(group)
 
 
 def _statement_key(record: QueryRecord) -> str | None:
@@ -240,42 +280,17 @@ def detect(
     ``by_step`` counts repeats within each step of the test instead of over the
     whole window, so the same call made twice in a test is not a loop.
     """
-    # Dropped before grouping, so an ignored block cannot even contribute to the
-    # count that pushes an unignored group over the threshold.
-    records = [record for record in records if not record.ignored]
-    claimed: set[int] = set()
-    everything = list(range(len(records)))
-
-    findings = _collect(
-        records,
-        everything,
-        "lazy_load",
-        _lazy_key,
-        threshold,
-        claimed,
-        by_step,
-        asked_for,
-        _once_for_one_parent,
-    )
-    findings += _collect(
-        records, everything, "column_load", _column_key, threshold, claimed, by_step, asked_for
-    )
-
-    remaining = [i for i in everything if i not in claimed]
-    findings += _collect(
-        records,
-        remaining,
-        "repeated_statement",
-        _statement_key,
-        threshold,
-        claimed,
-        by_step,
-        asked_for,
-        _pages_or_chunks,
-    )
-
+    findings = _reads_of(_Repeats(records, threshold, by_step, asked_for))
     findings.sort(key=lambda f: (-f.count, f.label))
     return findings
+
+
+def _reads_of(repeats: _Repeats) -> list[Finding]:
+    return [
+        *repeats.find("lazy_load", _lazy_key, _once_for_one_parent),
+        *repeats.find("column_load", _column_key, _waits_for_one_object),
+        *repeats.find("repeated_statement", _statement_key, _on_purpose),
+    ]
 
 
 def detect_writes(
@@ -286,18 +301,30 @@ def detect_writes(
     asked_for: AskedFor = _never,
 ) -> list[Finding]:
     """One finding per statement that wrote its rows one at a time."""
-    findings = _collect(
-        records,
-        list(range(len(records))),
-        WRITE_LOOP,
-        lambda record: normalize_literals(record.sql),
-        threshold,
-        set(),
-        by_step,
-        asked_for,
-        writes_on_purpose,
-    )
+    findings = _writes_of(_Repeats(records, threshold, by_step, asked_for))
     return [replace(finding, label=describe(finding.sql)) for finding in findings]
+
+
+def _writes_of(repeats: _Repeats) -> list[Finding]:
+    return repeats.find(
+        WRITE_LOOP, lambda record: normalize_literals(record.sql), writes_on_purpose
+    )
+
+
+def ignores_of_use(
+    reads: list[QueryRecord],
+    writes: list[QueryRecord],
+    *,
+    threshold: int,
+    by_step: bool,
+    asked_for: AskedFor,
+) -> set[Ignore]:
+    """The ``ignore()`` blocks without which more would be reported about these."""
+    of_reads = _Repeats(reads, threshold, by_step, asked_for, heeds_ignores=False)
+    of_writes = _Repeats(writes, threshold, by_step, asked_for, heeds_ignores=False)
+    _reads_of(of_reads)
+    _writes_of(of_writes)
+    return of_reads.of_use | of_writes.of_use
 
 
 def detect_calls(records: Iterable[CallRecord]) -> list[Finding]:

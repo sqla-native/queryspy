@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.pool import StaticPool
 
 from queryspy import record
+from queryspy._batches import is_one_question
 
 from .conftest import Address, Base, User
 
@@ -75,6 +76,21 @@ def _after_row_written_out(user: int, key: int) -> Any:
     return select(Address.id).where(or_(Address.user_id < user, later)).limit(10)
 
 
+def _starts(*starts: int | None) -> list[dict[str, Any]]:
+    return [{"start": start, "size": 10} for start in starts]
+
+
+def _text(rest: str, *runs: dict[str, Any]) -> list[Any]:
+    """The same text once for each run, with the values it names."""
+    statement = text(f"SELECT id, name FROM user {rest}")
+    if ":ids" in rest:
+        statement = statement.bindparams(bindparam("ids", expanding=True))
+    return [
+        statement.bindparams(**{key: value for key, value in run.items() if f":{key}" in rest})
+        for run in runs
+    ]
+
+
 DELIBERATE = {
     "offset pages": [_page(10, n) for n in (0, 10, 20, 30)],
     "offset pages, last to first": [_page(10, n) for n in (30, 20, 10)],
@@ -111,6 +127,34 @@ DELIBERATE = {
     "ranges with neither end in them": [
         select(User.name).where(User.id > n, User.id < n + 41) for n in (0, 40, 80)
     ],
+    "pages of text": _text("LIMIT :size OFFSET :start", *_starts(0, 10, 20)),
+    "pages of text with the numbers in it": [
+        text(f"SELECT id FROM user ORDER BY id LIMIT 10 OFFSET {n}") for n in (0, 10, 20)
+    ],
+    "pages of text, the way MySQL has it": [
+        text(f"SELECT id FROM user ORDER BY id LIMIT {n}, 10") for n in (0, 10, 20)
+    ],
+    "pages of text by key": _text("WHERE id > :start LIMIT 10", *_starts(0, 10, 20)),
+    "pages of text by key, with no key for the first": _text(
+        "WHERE :start IS NULL OR id > :start LIMIT 10", *_starts(None, 10, 20)
+    ),
+    "pages of text by a key that is not a number": [
+        text(f"SELECT name FROM user WHERE name > '{k}' LIMIT 10") for k in ("u000", "u010")
+    ],
+    "pages of one user's rows, in text": _text(
+        "WHERE name <> :name LIMIT 10 OFFSET :start",
+        *({"name": "u5", "start": n} for n in (0, 10, 20)),
+    ),
+    "pages of text that says what it returns": [
+        statement.columns(User.id) for statement in _text("LIMIT 10 OFFSET :start", *_starts(0, 10))
+    ],
+    "pages of objects written as text": [
+        select(User).from_statement(statement)
+        for statement in _text("LIMIT 10 OFFSET :start", *_starts(0, 10, 20))
+    ],
+    "chunks of one list, in text": _text(
+        "WHERE id IN :ids", {"ids": list(range(1, 51))}, {"ids": list(range(51, 70))}
+    ),
     "ranges that start after a key": [
         select(User.name).where(User.id > n, User.id <= n + 40) for n in (0, 40, 80)
     ],
@@ -185,10 +229,27 @@ LOOPS = {
     "two lists that both change": [
         _in(range(n, n + 50)).where(User.id.in_(range(n, n + 50))) for n in (1, 51)
     ],
-    "text says nothing about its values": [
-        text("SELECT id FROM user LIMIT :size OFFSET :start").bindparams(size=10, start=n)
+    "pages of text that overlap": _text("LIMIT :size OFFSET :start", *_starts(0, 5, 10, 15)),
+    "text with two offsets, one of them in a string": _text(
+        "WHERE id IN (SELECT id FROM user LIMIT 10 OFFSET :start) AND name <> 'OFFSET 1'",
+        *_starts(0, 10, 20),
+    ),
+    "one row of text at a time": [text(f"SELECT id FROM user LIMIT 1 OFFSET {n}") for n in (0, 1)],
+    "the same page of text": _text("LIMIT :size OFFSET :start", *_starts(0, 0, 0)),
+    "the first page of text for every item": [
+        text(f"SELECT id FROM user WHERE name = 'u{n}' LIMIT 10 OFFSET {n * 10}") for n in (0, 1, 2)
+    ],
+    "a page of text for every item": _text(
+        "WHERE name = :name LIMIT 10 OFFSET :start",
+        *({"name": f"u{n}", "start": n * 10} for n in range(3)),
+    ),
+    "a text that leaves something else out": _text("WHERE id <> :start LIMIT 10", *_starts(0, 10)),
+    "text with a page inside it": [
+        text(f"SELECT id FROM user WHERE id IN (SELECT id FROM user LIMIT 5) LIMIT 10 OFFSET {n}")
         for n in (0, 10, 20)
     ],
+    "text with a list for every item": _text("WHERE id IN :ids", {"ids": [1, 2]}, {"ids": [3, 4]}),
+    "text with no page at all": _text("WHERE id > :start", *_starts(0, 10, 20)),
 }
 
 
@@ -237,3 +298,47 @@ def test_the_loader_s_own_batches_are_not_a_repeat(many: Session) -> None:
         many.scalars(select(User).options(selectinload(User.addresses))).all()
     assert spy.query_count > 2
     assert spy.findings() == []
+
+
+def test_text_given_its_values_when_it_runs(many: Session) -> None:
+    page = text("SELECT id FROM user ORDER BY id LIMIT 10 OFFSET :start")
+    engine = many.get_bind()
+    assert isinstance(engine, Engine)
+    with engine.connect() as connection:
+        for run in (many.execute, connection.execute):
+            with record() as spy:
+                for start in (0, 10, 20):
+                    assert run(page, {"start": start}).all()
+            assert spy.findings() == []
+
+
+def _by_the_driver(many: Session, statements: Sequence[tuple[Any, ...]]) -> list[int]:
+    with record() as spy:
+        for statement in statements:
+            many.connection().exec_driver_sql(*statement).all()
+    return [finding.count for finding in spy.findings()]
+
+
+def test_text_for_the_driver(many: Session) -> None:
+    """Its values are only known when they are written into it."""
+    pages = [(f"SELECT id FROM user LIMIT 10 OFFSET {n}",) for n in (0, 10, 20)]
+    assert _by_the_driver(many, pages) == []
+    page = "SELECT id FROM user LIMIT 10 OFFSET ?"
+    assert _by_the_driver(many, [(page, (n,)) for n in (0, 10, 20)]) == [3]
+
+
+@pytest.mark.parametrize("values", [(1, 1), (1, 2), (object(), object())])
+def test_one_question_has_one_set_of_values(values: tuple[Any, Any]) -> None:
+    runs = [(select(User.id).where(User.id == value), None) for value in values]
+    assert is_one_question(runs) is (values[0] == values[1])
+
+
+class _Undecided:
+    def __eq__(self, other: object) -> bool:
+        raise ValueError("neither equal nor different")
+
+
+def test_values_that_cannot_be_compared_are_not_one_question() -> None:
+    statement = text("SELECT id FROM user WHERE id = :id")
+    assert not is_one_question([(statement, {"id": _Undecided()}), (statement, {"id": 1})])
+    assert not is_one_question([("SELECT ?", None)] * 2)

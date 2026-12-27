@@ -42,13 +42,13 @@ has the problem is, and does.
 from __future__ import annotations
 
 import json
-import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ._detect import Finding, normalize_literals
+from ._frames import relative_to
 
 __all__ = [
     "BaselineEntry",
@@ -155,22 +155,13 @@ class BaselineEntry:
         return f"{self.kind} {self.label}{where}"
 
 
-def _relative(path: str, root: str | None) -> str:
-    if root is None:
-        return path
-    try:
-        return os.path.relpath(path, root)
-    except ValueError:  # pragma: no cover - only on Windows across drives
-        return path
-
-
 def entry_for(finding: Finding, *, root: str | None = None) -> BaselineEntry:
     """The baseline identity of a finding."""
     frame = finding.frame
     return BaselineEntry(
         kind=finding.kind,
         label=_identity_label(finding.kind, finding.label),
-        file=None if frame is None else _relative(frame.filename, root),
+        file=None if frame is None else relative_to(frame.filename, root),
         function=None if frame is None else frame.function,
     )
 

@@ -52,6 +52,7 @@ from ._detect import (
     detect_events,
     detect_unused,
     detect_writes,
+    ignores_of_use,
 )
 from ._frames import AppFrame, application_codes, calling_frame, capture_app_frame, direct_caller
 from ._indexes import unindexed_filter
@@ -61,13 +62,14 @@ from ._kinds import (
     CALL_IN_TRANSACTION,
     CARTESIAN_LOAD,
     MISSING_INDEX,
+    N_PLUS_ONE_KINDS,
     SUITE_KINDS,
     WRITE_LOOP,
 )
 from ._reads import Load
 from ._sql import render
 from ._transactions import OpenTransactions
-from ._windows import close_window, is_ignoring, nobody, open_window, windows
+from ._windows import Ignore, close_window, ignores, nobody, open_window, windows
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -107,6 +109,11 @@ class ExecutedStatement:
     sql: str
     frame: AppFrame | None
     """Where in the application's code it came from, when stacks are captured."""
+    ignored: bool = False
+    """Executed inside a ``queryspy.ignore()`` block."""
+    flush: int | None = field(default=None, repr=False, compare=False)
+    """Which flush wrote this, if one did. It decides how many statements its rows take,
+    which depends on the database, and not on the application."""
 
 
 @dataclass(frozen=True)
@@ -146,10 +153,10 @@ class QueryRecord:
 
     frame: AppFrame | None
 
-    ignored: bool = False
-    """Executed inside a ``queryspy.ignore()`` block.
+    ignores: tuple[Ignore, ...] = field(default=(), repr=False)
+    """The ``queryspy.ignore()`` blocks this ran in.
 
-    Still counted - a query that ran, ran - but excluded from detection."""
+    Still counted - a query that ran, ran - but not reported as a kind they name."""
 
     step: Step | None = None
     """Where the test function, and every function it called on the way here, was
@@ -166,10 +173,14 @@ class QueryRecord:
     ``is_batched`` to tell paging from a loop, and never reported."""
 
     parent: Any = field(default=None, repr=False)
-    """Which object a lazy load is for, by its identity in the database."""
+    """Which object a lazy load or a column load is for, by its identity in the database."""
 
     savepoint: int | None = None
     """Which savepoint a write ran in, if it ran in one."""
+
+    @property
+    def ignored(self) -> bool:
+        return bool(self.ignores)
 
     @cached_property
     def sql(self) -> str:
@@ -243,6 +254,10 @@ class Recorder:
     loads: list[Load] = field(default_factory=list)
     test_loops: bool = False
     """Also report a repeat whose loop is in the test. Needs ``steps``."""
+    entered: dict[Ignore, None] = field(default_factory=dict, repr=False)
+    """Every ``ignore()`` that was entered, in order."""
+    of_use: set[Ignore] = field(default_factory=set, repr=False)
+    """The ones that hid something that would have been reported at once."""
     transactions: OpenTransactions = field(default_factory=OpenTransactions, repr=False)
     statements: list[ExecutedStatement] = field(default_factory=list)
     cursor_count: int = 0
@@ -274,6 +289,26 @@ class Recorder:
             *detect_calls(self.call_records),
         ]
 
+    def judged_ignores(self, *, threshold: int = DEFAULT_THRESHOLD) -> dict[Ignore, bool]:
+        """Whether each ``ignore()`` that was entered hid something. One that names a
+        kind this window does not look for is not here: nothing can be said about it."""
+        if not self.entered:
+            return {}
+        looked_for = self.kinds.union(N_PLUS_ONE_KINDS)
+        by_step = self.steps is not None
+        of_use = self.of_use | ignores_of_use(
+            [*self.orm_records, *self.core_records],
+            self.write_records,
+            threshold=threshold,
+            by_step=by_step,
+            asked_for=self._asked_for_in_a_loop,
+        )
+        return {
+            block: block in of_use
+            for block in self.entered
+            if block.is_for_everything or block.kinds <= looked_for
+        }
+
     def _asked_for_in_a_loop(self, step: Step | None) -> bool:
         steps = self.steps
         return steps is not None and not self.test_loops and steps.is_asked_for_in_a_loop(step)
@@ -292,7 +327,7 @@ class Recorder:
         sql = self.transactions.last_statement(
             step=_current_step([self]), session=self.session_filter
         )
-        if sql is not None:
+        if sql is not None and not _is_ignored(CALL_IN_TRANSACTION, [self]):
             self.call_records.append(
                 CallRecord(label=label, sql=sql, frame=frame if self.capture_stacks else None)
             )
@@ -422,7 +457,7 @@ def _plain_record(
         path=None,
         uselist=None,
         frame=frame,
-        ignored=is_ignoring(),
+        ignores=ignores(),
         step=step,
         parameters=parameters,
     )
@@ -434,7 +469,7 @@ def _orm_record(
     if reloaded is None and not state.is_select:
         # ``text()`` run through a Session. Its load options do not exist, and
         # reading ``lazy_loaded_from`` would raise inside the user's execute.
-        return _plain_record(state.statement, frame, step)
+        return _plain_record(state.statement, frame, step, state.parameters)
     path, uselist = _describe_path(state)
     is_lazy_load = (
         reloaded is None and state.lazy_loaded_from is not None and not _is_refreshing(state)
@@ -449,11 +484,11 @@ def _orm_record(
         path=path,
         uselist=uselist,
         frame=frame,
-        ignored=is_ignoring(),
+        ignores=ignores(),
         step=step,
         is_eager_load=bool(state.is_relationship_load) and not is_lazy_load,
         parameters=state.parameters,
-        parent=state.lazy_loaded_from.identity_key if is_lazy_load else None,  # type: ignore[union-attr]
+        parent=getattr(state.lazy_loaded_from if is_lazy_load else reloaded, "identity_key", None),
     )
 
 
@@ -532,7 +567,7 @@ def _on_write(conn: Connection, statement: Any, parameters: Any, *, many: bool) 
     """Record a write of one row, whether a flush, the session or a connection
     sent it: whichever it was, the loop to fix is in the application."""
     listeners = [rec for rec in windows() if rec._wants(WRITE_LOOP)]
-    if not listeners or is_ignoring() or not _writes.is_single_write(statement, many):
+    if not listeners or not _writes.is_single_write(statement, many):
         return
     if _writes.is_repeated_in_flush(render(statement)):
         return
@@ -555,13 +590,22 @@ def _on_write(conn: Connection, statement: Any, parameters: Any, *, many: bool) 
 def _on_unindexed_filter(conn: Connection, compiled: Any, statement: str) -> None:
     """Record a lookup by columns that no index starts with."""
     listeners = [rec for rec in windows() if rec._wants(MISSING_INDEX)]
-    if not listeners or is_ignoring() or _asked_by_the_test(listeners):
+    if not listeners or _asked_by_the_test(listeners):
         return
     # Finding out may query the database, which is not for the recorders to see.
     with nobody():
         label = unindexed_filter(conn, compiled)
-    if label is not None:
+    if label is not None and not _is_ignored(MISSING_INDEX, listeners):
         _add_event(listeners, MISSING_INDEX, label, statement)
+
+
+def _is_ignored(kind: str, listeners: list[Recorder]) -> bool:
+    """Whether an ``ignore()`` keeps this from being reported. It is asked last, about
+    something that would be, so that the ``ignore()`` is known to be of use."""
+    blocks = [block for block in ignores() if kind in block.kinds]
+    for recorder in listeners:
+        recorder.of_use.update(blocks)
+    return bool(blocks)
 
 
 def _steps_of(listeners: list[Recorder]) -> TestSteps | None:
@@ -580,10 +624,10 @@ def _asked_by_the_test(listeners: list[Recorder]) -> bool:
 def _on_compiled(compiled: Any, statement: str) -> None:
     """Record a query that joins two collections side by side."""
     listeners = [rec for rec in windows() if rec._wants(CARTESIAN_LOAD)]
-    if not listeners or is_ignoring():
+    if not listeners:
         return
     label = joined_side_by_side(compiled)
-    if label is None:
+    if label is None or _is_ignored(CARTESIAN_LOAD, listeners):
         return
     frame = capture_app_frame() if any(rec.capture_stacks for rec in listeners) else None
     record = CartesianRecord(label=label, sql=" ".join(statement.split()), frame=frame)
@@ -594,11 +638,11 @@ def _on_compiled(compiled: Any, statement: str) -> None:
 def _on_blocking_query(conn: Connection, statement: str) -> None:
     """Record a query that stops the event loop until the database answers."""
     listeners = [rec for rec in windows() if rec._wants(BLOCKING_QUERY)]
-    if not listeners or is_ignoring() or conn.dialect.is_async:
+    if not listeners or conn.dialect.is_async:
         return
     steps = _steps_of(listeners)
     function = blocked_function(None if steps is None else steps.is_test_code)
-    if function is None:
+    if function is None or _is_ignored(BLOCKING_QUERY, listeners):
         return
     _add_event(listeners, BLOCKING_QUERY, function, statement)
 
@@ -640,7 +684,12 @@ def _on_cursor_execute(
     keeping = [rec for rec in active if rec.keep_statements]
     if keeping:
         frame = capture_app_frame() if any(rec.capture_stacks for rec in keeping) else None
-        executed = ExecutedStatement(sql=" ".join(statement.split()), frame=frame)
+        executed = ExecutedStatement(
+            sql=" ".join(statement.split()),
+            frame=frame,
+            ignored=bool(ignores()),
+            flush=_writes.flush_writing(statement),
+        )
         for recorder in keeping:
             recorder.statements.append(executed)
     for recorder in active:
@@ -687,7 +736,7 @@ def _on_session_begin(session: Session, transaction: Any, connection: Connection
 
 def _on_external_call(method: str, host: str) -> None:
     watching = _watching()
-    if not watching or is_ignoring():
+    if not watching:
         return
     frame = calling_frame()
     if frame is None:
@@ -698,7 +747,7 @@ def _on_external_call(method: str, host: str) -> None:
 
 def _on_loading_query(state: ORMExecuteState) -> None:
     """Follow what is loaded by a query that the application sends."""
-    if not state.is_select or state.is_relationship_load or is_ignoring():
+    if not state.is_select or state.is_relationship_load:
         return
     listeners = [
         rec
@@ -714,7 +763,10 @@ def _on_loading_query(state: ORMExecuteState) -> None:
     if frame is None:
         return
     wants_stacks = any(recorder.capture_stacks for recorder in listeners)
-    wanted_by = [(recorder.kinds, recorder.loads) for recorder in listeners]
+    # What becomes of it is known when the whole run is over, too late to say whether
+    # it was of use to ignore it. So it is taken to be.
+    wanted = [kind for kind in SUITE_KINDS if not _is_ignored(kind, listeners)]
+    wanted_by = [(recorder.kinds.intersection(wanted), recorder.loads) for recorder in listeners]
     _loads.follow(state, _loads.Asked(frame.filename, frame if wants_stacks else None, wanted_by))
 
 

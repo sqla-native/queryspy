@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import text
 
 from queryspy import AppFrame, QueryRecord, detect, record
+from queryspy._steps import Step
 
 from .test_plugin import BOILERPLATE, make_shop
 
@@ -606,7 +607,7 @@ def test_the_place_that_repeats_most_is_the_one_reported() -> None:
             path=None,
             uselist=None,
             frame=AppFrame("app.py", 1, place),
-            step=(place,),
+            step=Step(1, len(place), ()),
         )
         for place in places
     )

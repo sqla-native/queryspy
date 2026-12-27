@@ -20,9 +20,12 @@ from pathlib import Path
 import pytest
 
 from ._detect import Finding, unused
+from ._frames import relative_to
+from ._kinds import names_of
 from ._loads import Use
+from ._windows import Ignore
 
-__all__ = ["Note", "is_whole_suite", "judge", "notes_from"]
+__all__ = ["Note", "is_whole_suite", "judge", "marked_at", "notes_from", "of_no_use", "says"]
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,32 @@ def judge(notes: Iterable[Note]) -> list[Finding]:
         for group in places.values()
         if not any(note.used for note in group)
     ]
+
+
+def says(block: Ignore, root: str) -> str:
+    """An ``ignore()`` as it is in the source, and where."""
+    kinds = [] if block.is_for_everything else names_of(block.kinds)
+    where = replace(block.frame, filename=relative_to(block.frame.filename, root))
+    return f"ignore({', '.join(map(repr, kinds))}) at {where}"
+
+
+def marked_at(item: pytest.Item) -> str:
+    """Where the marker that rules a test was put: on a module, a class or a function,
+    whose other cases it rules as well."""
+    node, _marker = next(iter(item.iter_markers_with_node("queryspy")))
+    function = getattr(item, "originalname", None)
+    if node is not item or function is None or item.parent is None:
+        return node.nodeid
+    return f"{item.parent.nodeid}::{function}"
+
+
+def of_no_use(judged: Iterable[tuple[str, bool]]) -> list[str]:
+    """What was meant to hide something and never did, in any test. In the same order
+    every time, which the workers of xdist do not keep."""
+    use: dict[str, bool] = {}
+    for what, was_of_use in judged:
+        use[what] = use.get(what, False) or was_of_use
+    return sorted(what for what, was_of_use in use.items() if not was_of_use)
 
 
 def is_whole_suite(config: pytest.Config, *, deselected: bool) -> bool:

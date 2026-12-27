@@ -13,25 +13,28 @@ stored on a finding, and never reach a report or a baseline.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+import re
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Any
 
-from sqlalchemy import Column
+from sqlalchemy import Column, TextClause
+from sqlalchemy.orm import FromStatement
 from sqlalchemy.sql import operators, visitors
 from sqlalchemy.sql.elements import BindParameter, ClauseElement
+from sqlalchemy.sql.selectable import TextualSelect
 
 from ._internals import is_known, limit_of, offset_of
 from ._sql import render
 
-__all__ = ["is_batched"]
+__all__ = ["is_batched", "is_one_question"]
 
 _RANGES = frozenset({operators.gt, operators.ge, operators.lt, operators.le})
 
 _SMALLEST_CHUNK = 50
-"""How long a list has to be to count as a chunk. One customer's ten orders are
-an ``IN`` list too, and a loop over customers sends one per customer."""
+"""How long a list has to be to count as a chunk by itself. One customer's ten orders
+are an ``IN`` list too, and a loop over customers sends one per customer."""
 
 
 @dataclass(frozen=True)
@@ -121,12 +124,70 @@ def _range_of(ends: list[tuple[Any, int, Any]]) -> _Range | None:
     return _Range(column, low, high) if column is other else None
 
 
-def _read(statement: Any, parameters: Any) -> _Values | None:
-    """The values of one run, or ``None`` when they cannot be told apart:
-    ``text()`` and driver-level SQL do not say what a parameter is for."""
-    if not (getattr(statement, "is_select", False) or getattr(statement, "is_dml", False)):
+# A value in SQL that was written by hand, after the word that says what it is for.
+# ``LIMIT 20, 10`` is MySQL's way to write an offset and a limit.
+_VALUE = r"(?::\w+|\d+|'(?:[^']|'')*')"
+_TEXT_ROLES = re.compile(
+    rf"\bLIMIT\s+(?P<skipped>{_VALUE})\s*,\s*(?P<page>{_VALUE})"
+    rf"|(?:\bLIMIT|\bFETCH\s+(?:FIRST|NEXT))\s+(?P<limit>{_VALUE})"
+    rf"|\bOFFSET\s+(?P<offset>{_VALUE})"
+    rf"|(?:<=|>=|<(?!>)|(?<!<)>)\s*(?P<bounds>{_VALUE})",
+    re.IGNORECASE,
+)
+_LISTS = (list, tuple, set, frozenset)
+_NAMES_OF_ROLES = {"skipped": "offset", "page": "limit"}
+
+# ``?``, ``%s``, ``%(name)s`` or ``$1``: a value that only the driver was given.
+_DRIVER_VALUE = re.compile(r"\?|%s|%\(\w+\)s|\$\d")
+
+
+def _written(value: str) -> Any:
+    """A value written into the text."""
+    return int(value) if value.isdigit() else value
+
+
+def _given_to(statement: TextClause | str, given: Mapping[str, Any]) -> dict[str, Any]:
+    if isinstance(statement, str):
+        return {}
+    binds = [node for node in visitors.iterate(statement) if isinstance(node, BindParameter)]
+    return {bind.key: _value(bind, given) for bind in binds}
+
+
+def _read_text(statement: TextClause | str, given: Mapping[str, Any]) -> _Values | None:
+    """The values of SQL that was written by hand, by the words in front of them. What
+    is left of the text has to stay the same, like any other value."""
+    sql = render(statement)
+    if isinstance(statement, str) and _DRIVER_VALUE.search(sql):
         return None
+    values = _given_to(statement, given)
+    roles: dict[str, list[Any]] = {"limit": [], "offset": [], "bounds": []}
+    placed: set[str] = set()
+    for match in _TEXT_ROLES.finditer(sql):
+        for name, value in match.groupdict().items():
+            if value is not None:
+                placed.add(value[1:])
+                known = values[value[1:]] if value[0] == ":" else _written(value)
+                roles[_NAMES_OF_ROLES.get(name, name)].append(known)
+    if len(roles["limit"]) > 1 or len(roles["offset"]) > 1:
+        # One of a subquery as well: which of them makes the pages is not clear.
+        return None
+    others = [value for name, value in values.items() if name not in placed]
+    return _Values(
+        limit=next(iter(roles["limit"]), None),
+        offset=next(iter(roles["offset"]), None),
+        plain=[_TEXT_ROLES.sub("", sql), *(v for v in others if not isinstance(v, _LISTS))],
+        bounds=roles["bounds"],
+        lists=[value for value in others if isinstance(value, _LISTS)],
+    )
+
+
+def _read(statement: Any, parameters: Any) -> _Values | None:
+    """The values of one run, or ``None`` when they cannot be told apart."""
     given = parameters if isinstance(parameters, Mapping) else {}
+    while isinstance(statement, FromStatement | TextualSelect):
+        statement = statement.element
+    if isinstance(statement, TextClause | str):
+        return _read_text(statement, given)
     roles = _roles(statement)
     single: dict[str, Any] = {}
     many: dict[str, list[Any]] = {"plain": [], "bounds": [], "lists": []}
@@ -206,10 +267,13 @@ def _is_split_by_key(runs: list[_Values]) -> bool:
 
 
 def _is_cursor(cursor: Sequence[Any], size: int) -> bool:
+    if cursor[0] is None:
+        # ``:last IS NULL OR id > :last``, before there is a last one.
+        cursor = cursor[1:]
     return _moves_one_way(cursor) and _full_pages(cursor, size)
 
 
-def _is_chunked(runs: list[_Values]) -> bool:
+def _is_chunked(runs: list[_Values], is_split: Callable[[], bool]) -> bool:
     """One list of keys, cut into pieces of one size with a shorter one left."""
     if not _all_equal((run.limit, run.offset, run.bounds) for run in runs):
         return False
@@ -219,9 +283,11 @@ def _is_chunked(runs: list[_Values]) -> bool:
         return False
     chunks = changing[0]
     sizes = sorted((len(chunk) for chunk in chunks), reverse=True)
-    if sizes[0] < _SMALLEST_CHUNK or not _all_equal(sizes[:-1]):
+    if sizes[0] < 2 or not _all_equal(sizes[:-1]):
         return False
-    return len(set().union(*chunks)) == sum(sizes)
+    if len(set().union(*chunks)) < sum(sizes):
+        return False
+    return sizes[0] >= _SMALLEST_CHUNK or is_split()
 
 
 def _same_but_for_the_cursor(runs: Iterable[tuple[Any, Any]]) -> list[_Values]:
@@ -246,17 +312,31 @@ def _may_be_pages(statement: Any) -> bool:
     return "LIMIT" in render(statement)
 
 
-def is_batched(runs: Iterable[tuple[Any, Any]]) -> bool:
+def is_batched(runs: Iterable[tuple[Any, Any]], is_split: Callable[[], bool]) -> bool:
     """Whether these runs of one statement, each given as the statement and the
-    parameters it was executed with, page through a result or split one list."""
+    parameters it was executed with, page through a result or split one list.
+
+    ``is_split`` tells whether the code around them splits a list, which decides about
+    pieces that are too short to be sure of."""
     runs = list(runs)
     try:
         if _may_be_pages(runs[0][0]):
             return True
         known = _same_but_for_the_cursor(runs)
-        return bool(known) and (_is_walk(known) or _is_chunked(known) or _is_split_by_key(known))
+        return bool(known) and (
+            _is_walk(known) or _is_chunked(known, is_split) or _is_split_by_key(known)
+        )
     except Exception:
         # The values are of the application's own types, and comparing them can
         # raise anything: two arrays have no truth value, a date and a number no
         # order. Nothing was recognised, so nothing is excused.
+        return False
+
+
+def is_one_question(runs: Iterable[tuple[Any, Any]]) -> bool:
+    """Whether these runs of one statement were all given the same values."""
+    try:
+        known = [_read(*run) for run in runs]
+        return known[0] is not None and _all_equal(known)
+    except Exception:
         return False

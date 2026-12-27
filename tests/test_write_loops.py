@@ -97,10 +97,16 @@ def _next_to_a_savepoint(session: Session) -> None:
     session.execute(update(User).where(User.id == 3).values(name="x"))
 
 
+def _delete_a_few_for_each(session: Session) -> None:
+    for few in ((1, 2), (3, 4), (5, 6)):
+        session.execute(delete(Address).where(Address.id.in_(few)))
+
+
 LOOPS: dict[str, tuple[Work, str]] = {
     "update": (_update_each, "UPDATE user"),
     "update, another value each": (_update_each_to_its_own_value, "UPDATE user"),
     "delete": (_delete_each, "DELETE address"),
+    "delete, a few for each": (_delete_a_few_for_each, "DELETE address"),
     "add and flush": (_flush_each, "INSERT team"),
     "change and commit": (_commit_each, "UPDATE user"),
     "insert, equal rows": (_insert_the_same_row, "INSERT team"),
@@ -154,6 +160,12 @@ def _update_in_chunks(session: Session) -> None:
         session.execute(update(User).where(User.id.in_(ids)).values(name="x"))
 
 
+def _delete_in_short_chunks(session: Session) -> None:
+    ids = list(range(1, 7))
+    for start in range(0, len(ids), 2):
+        session.execute(delete(Address).where(Address.id.in_(ids[start : start + 2])))
+
+
 def _purge(session: Session) -> None:
     oldest = select(Address.id).order_by(Address.id).limit(2).scalar_subquery()
     for _ in range(3):
@@ -197,6 +209,7 @@ DELIBERATE = [
     _many_rows_per_statement,
     _driver_executemany,
     _update_in_chunks,
+    _delete_in_short_chunks,
     _purge,
     _purge_with_text,
     _skip_the_bad_ones,

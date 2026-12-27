@@ -6,6 +6,7 @@ The plugin registers itself. There is nothing to add to `conftest.py`.
 
 ```python
 from queryspy import (
+    assert_constant_queries,
     assert_max_queries,
     assert_num_queries,
     no_calls_in_transaction,
@@ -18,6 +19,7 @@ from queryspy import (
 | --- | --- |
 | `assert_num_queries(n)` | Exactly `n` statements |
 | `assert_max_queries(n)` | At most `n` statements |
+| `assert_constant_queries()` | [More data, and no more queries](#more-data-no-more-queries) |
 | `no_n_plus_one()` | No N+1 |
 | `no_calls_in_transaction()` | No HTTP request while a [transaction is open](detectors.md#call_in_transaction) |
 | `record()` | Just record; inspect `query_count` and `findings()` yourself |
@@ -34,6 +36,50 @@ by a queryspy assertion.
 
 The queries of threads that a test starts count too, and those of its set-up do not:
 [which queries belong to a test](detectors.md#which-queries-belong-to-a-test).
+
+## More data, no more queries
+
+`assert_constant_queries()` tests for an N+1 by its definition. Measure the same work with a
+little data and then with more:
+
+```python
+from queryspy import assert_constant_queries
+
+
+def test_list_users(session):
+    add_users(session, 1)
+    with assert_constant_queries() as measured:
+        with measured():
+            list_users(session)
+        add_users(session, 5)
+        session.expunge_all()
+        with measured():
+            list_users(session)
+```
+
+```text
+QueryGrowthError: queries grew with the data: 2, then 7
+
+1 before, 6 after: SELECT address.id, address.email FROM address WHERE ? = address.user_id
+  triggered from app/users.py:31 in list_users()
+  fix: .options(selectinload(User.addresses))
+```
+
+There is no threshold, and it does not matter why a query repeats. That finds what one run
+cannot tell, and it takes a test that adds data. What to know:
+
+- each measured block is compared with the one before, statement by statement. A statement
+  fails it when it ran more often, or at least twice where it did not run at all
+- a longer `IN` list is the same statement, and so is an `INSERT` of more rows. The statements
+  of one flush count once
+- add at least two rows, and give each new one what the code reads: users without
+  addresses still cost a query each, but users who share a company may not
+- `session.expunge_all()` between the two keeps the second run from finding the objects of
+  the first one in the session
+- work that is meant to grow, such as an export that reads page by page, fails it. Put that
+  part in [`ignore()`](#ignoring-a-block)
+
+It works the same around `await` and around a test client.
 
 ## The fixture
 
@@ -58,6 +104,33 @@ def test_admin_report(session): ...
 | `threshold` | Repeats required within [one step of the test](detectors.md#repeats-are-counted-per-step-of-a-test) before something is a finding |
 | `fail_on` | Which finding kinds fail this test; same values as `queryspy_fail_on`, as a string or a list. `allow_n_plus_one=True` still wins |
 
+## Ignoring a block
+
+For code that repeats a query on purpose, in the application itself:
+
+```python
+with queryspy.ignore("lazy_load"):
+    for account in accounts:
+        audit(account.owner)
+```
+
+It takes the names that `queryspy_fail_on` takes, one or more. Anything else in the block is
+still reported, so name the kind: `ignore()` without a name covers everything, the next
+mistake in that block included. The queries still count towards a budget.
+
+A run of the whole suite that passes says which of them hid nothing, and which
+`allow_n_plus_one=True` did not either:
+
+```text
+queryspy: nothing to hide in this run, so these can go:
+  - ignore('lazy_load') at app/audit.py:12 in audit_all()
+  - allow_n_plus_one=True on tests/test_admin.py::test_report
+```
+
+It fails nothing. A block that no test reaches is not listed, nor one that names a kind this
+run did not look for. For `unused_eager_load` and `unused_column` a block counts as needed
+whenever it has a query in it.
+
 ## Command line and ini
 
 | Option | Effect |
@@ -73,6 +146,7 @@ def test_admin_report(session): ...
 | `queryspy_fail_on = n_plus_one,unused_eager_load` | Also fail the run when [no test reads](detectors.md#unused_eager_load) what a query loads |
 | `queryspy_fail_on = n_plus_one,unused_column` | Also fail the run when [no test reads](detectors.md#unused_column) a large column that a query loads |
 | `queryspy_test_loops = true` | Also report a repeat whose [loop is in the tests](detectors.md#repeats-are-counted-per-step-of-a-test) |
+| `queryspy_fixtures = true` | Also check [what fixtures and `setUp()` do](detectors.md#checking-the-set-up-too) |
 | `queryspy_budget = 10` | Maximum statements per test |
 | `queryspy_capture_stacks = false` | Skip source attribution |
 | `queryspy_orm_only = true` | Record only what the ORM runs as a `SELECT`, the scope before 0.7: loops of Core statements and `text()` reads are not reported |

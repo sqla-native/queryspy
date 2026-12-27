@@ -154,6 +154,18 @@ from the test to the statement. Where the only one is in the test, or in a helpe
 suite, the application did nothing twice. Which function is in a loop is read from its
 bytecode: a backward jump that the current position can reach.
 
+## A loop is read, when nothing else tells
+
+The same query with the same values, five times: each of five orders asked for the
+settings, or the code waited for a job. The two runs are identical, so no event and no
+value can tell them apart. The source can. In the second, the answer is in the condition of a
+`while`, or of an `if` that leaves the loop.
+
+So for a group that repeats, and that nothing else explains, `_purpose.py` finds the line in the
+file and looks at the loop around it. It never does for a suite without repeats. It only
+ever excuses, and only what it recognises: a file that is not there, or a loop written in a way it
+does not know, leaves the repeat reported.
+
 ## Values are compared, never reported
 
 A walk through pages and a loop over items run the same SQL. The difference is in the

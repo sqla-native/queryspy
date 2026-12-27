@@ -10,8 +10,9 @@ wrong and expensive to get wrong.
 
 ## The three that bite hardest
 
-1. **Never monkeypatch SQLAlchemy internals.** Public event API only. The
-   library this one replaces died of exactly that.
+1. **Public SQLAlchemy events first.** SQLAlchemy is patched in `_reads.py` only, and
+   what it does not document is read in `_internals.py` only, with a default. The
+   terms are in section 1 of the guidelines.
 2. **`lazy_loaded_from` — never `is_relationship_load` — is the lazy-load
    discriminator.** `is_relationship_load` is True for `selectinload` and
    `subqueryload` too, so keying on it flags the *fix* as the bug.

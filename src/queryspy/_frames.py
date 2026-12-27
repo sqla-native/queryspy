@@ -22,7 +22,14 @@ from dataclasses import dataclass
 from itertools import chain
 from types import CodeType, FrameType
 
-__all__ = ["AppFrame", "call_path", "calling_frame", "capture_app_frame", "direct_caller"]
+__all__ = [
+    "AppFrame",
+    "call_path",
+    "calling_frame",
+    "capture_app_frame",
+    "direct_caller",
+    "written_at",
+]
 
 # Walking the whole stack on every query is the single largest cost in the hot
 # path, so cap it. Real application stacks put the offending line well within
@@ -67,6 +74,16 @@ class AppFrame:
 
     def __str__(self) -> str:
         return f"{self.filename}:{self.lineno} in {self.function}()"
+
+
+def relative_to(path: str, root: str | None) -> str:
+    """A path the way it is in the repository, whatever machine the run was on."""
+    if root is None:
+        return path
+    try:
+        return os.path.relpath(path, root)
+    except ValueError:  # pragma: no cover - only on Windows across drives
+        return path
 
 
 def _library_roots() -> tuple[str, ...]:
@@ -233,6 +250,12 @@ def calling_frame() -> AppFrame | None:
     return None
 
 
+def written_at() -> AppFrame:
+    """The line that calls the function that asks."""
+    frame = sys._getframe(2)
+    return AppFrame(frame.f_code.co_filename, frame.f_lineno, _function_name(frame))
+
+
 def _is_plumbing(filename: str, plumbing: tuple[str, ...]) -> bool:
     verdict = _PLUMBING_VERDICTS.get(filename)
     if verdict is None:
@@ -250,6 +273,11 @@ def _is_library_cached(filename: str) -> bool:
         verdict = _is_library_frame(filename, _roots())
         _LIBRARY_VERDICTS[filename] = verdict
     return verdict
+
+
+def is_library_code(code: CodeType) -> bool:
+    """Whether a function comes with an installed package, or with Python."""
+    return _is_library_cached(code.co_filename)
 
 
 def _first_caller(frame: FrameType | None, plumbing: tuple[str, ...]) -> FrameType | None:

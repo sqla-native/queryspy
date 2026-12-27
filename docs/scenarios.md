@@ -22,14 +22,14 @@ has to stay without any report at all.
 | Area | Mistakes reported | Correct code left alone |
 | --- | --: | --: |
 | Relationships and queries, done wrong | 72 | 0 |
-| Relationships and queries, done well | 0 | 59 |
+| Relationships and queries, done well | 0 | 62 |
 | Every kind of mapping | 25 | 27 |
-| Core, `text()`, reports and paging | 15 | 21 |
-| Writes | 10 | 16 |
-| Repositories, jobs, caches, resolvers | 15 | 15 |
+| Core, `text()`, reports and paging | 16 | 23 |
+| Writes | 11 | 17 |
+| Repositories, jobs, caches, resolvers | 17 | 16 |
 | FastAPI, Flask, Pydantic, Jinja | 19 | 15 |
 | Asynchronous code and threads | 18 | 10 |
-| **All** | **174** | **163** |
+| **All** | **178** | **170** |
 
 ## Known gaps
 
@@ -38,13 +38,10 @@ it moves to the table above.
 
 | Scenario | Gap | Why |
 | --- | --- | --- |
-| `polled_until_it_changes` | false alarm | waiting for a value is not told from asking for each row |
 | `nobody_reads_what_a_subquery_brings` | missed | what is loaded below a subqueryload() is not followed |
 | `another_statement_each_time` | missed | the text differs by more than its values |
 | `one_count_for_each_table` | missed | the text differs by more than its values |
 | `names_after_each` | missed | going through a text key in order looks like paging |
-| `pages_written_as_text` | false alarm | text() does not say which of its values is the offset |
-| `loader_with_a_largest_batch` | false alarm | a batch this small cannot be told from one list for each row |
 
 ## What the numbers do not say
 

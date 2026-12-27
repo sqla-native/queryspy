@@ -38,7 +38,7 @@ from sqlalchemy.orm import (
     selectinload,
 )
 
-from queryspy import Recorder, record
+from queryspy import QueryGrowthError, Recorder, assert_constant_queries, record
 
 
 class Base(AsyncAttrs, DeclarativeBase):
@@ -661,3 +661,90 @@ async def test_large_columns_through_an_async_driver(
             assert [article.body for article in await own.scalars(select(Article))]
     await async_engine.dispose()
     assert [finding.label for finding in recorder.findings()] == ["Article.extra"]
+
+
+# --------------------------------------------------------------------- more data, more queries
+
+
+def _more_users(session: Session, count: int) -> None:
+    session.add_all(
+        User(name=f"more{number}", bio="", addresses=[Address(email="x")])
+        for number in range(count)
+    )
+    session.commit()
+    session.expunge_all()
+
+
+def _names_by_key(session: Session) -> list[str]:
+    keys = session.scalars(select(User.id)).all()
+    return list(session.scalars(select(User.name).where(User.id.in_(keys))))
+
+
+def _in_one_go(session: Session) -> None:
+    session.scalars(select(User).options(selectinload(User.addresses))).all()
+    _names_by_key(session)
+    session.add_all(Address(email="y", user_id=key) for key in session.scalars(select(User.id)))
+    session.flush()
+    session.rollback()
+
+
+def test_a_growing_list_of_values_is_the_same_query(session: Session) -> None:
+    """Every driver writes a list, and the rows of an ``INSERT``, in a way of its own."""
+    with assert_constant_queries() as measured:
+        for _ in range(3):
+            with measured() as spy:
+                _in_one_go(session)
+            assert spy.query_count >= 5
+            _more_users(session, 3)
+
+
+def _one_by_one(session: Session) -> None:
+    for user in session.scalars(select(User)).all():
+        list(user.addresses)
+
+
+def test_a_growing_number_of_queries_is_reported(session: Session) -> None:
+    with (
+        pytest.raises(QueryGrowthError, match=r"selectinload\(User\.addresses\)"),
+        assert_constant_queries() as measured,
+    ):
+        for _ in range(2):
+            with measured():
+                _one_by_one(session)
+            _more_users(session, 3)
+
+
+@pytest.mark.asyncio
+async def test_async_drivers_tell_growth_too(backend: tuple[str, str, str], engine: Engine) -> None:
+    async_engine = create_async_engine(_url(backend[2]))
+    try:
+        async with AsyncSession(async_engine) as session:
+            with assert_constant_queries() as measured:
+                for _ in range(2):
+                    with measured():
+                        await session.run_sync(_in_one_go)
+                    await session.run_sync(_more_users, 3)
+            with (
+                pytest.raises(QueryGrowthError, match="queries grew with the data"),
+                assert_constant_queries() as measured,
+            ):
+                for _ in range(2):
+                    with measured():
+                        await session.run_sync(_one_by_one)
+                    await session.run_sync(_more_users, 3)
+    finally:
+        await async_engine.dispose()
+
+
+def test_pages_written_as_text(engine: Engine) -> None:
+    page = text("SELECT id FROM queryspy_user ORDER BY id LIMIT 2 OFFSET :start")
+    lookup = text("SELECT name FROM queryspy_user WHERE id = :id")
+    with engine.connect() as connection:
+        with record() as recorder:
+            for start in (0, 2, 4):
+                connection.execute(page, {"start": start}).all()
+        assert _found(recorder) == []
+        with record() as recorder:
+            for number in (1, 2, 3):
+                connection.execute(lookup, {"id": number}).all()
+        assert [kind for kind, _, _ in _found(recorder)] == ["repeated_statement"]

@@ -280,6 +280,26 @@ project, and check what is left against the plain suite by hand. The cache of
 `_loops._repeated` hides tests from mutmut like the one of `_frames` does; take the
 decorator off in that copy.
 
+### The audit of the loops, the ignores and the growth check (2026-12-26)
+
+Scoped to `_purpose`, `_growth`, `_set_up`, `_writes`, `_windows`, `_suite`, `_batches`,
+`_detect` and `_hints`. 113 survived the run. Those in what had changed were applied by hand
+to the plain suite, and the ones that still survived are now pinned:
+
+| Mutation | What it proved was unchecked |
+| --- | --- |
+| arguments of the write half of `ignores_of_use` | Whether an ignored write loop was of use, and that a loop of the test does not count. |
+| `function` → `None` in `_cuts` | A list split in one place, given a name, and looped over through another call. |
+| `and` → `or` in `_runs_again` | A loop that ended before the query says nothing about it. |
+| the number of a flush → `None` | One `INSERT` per new row in one flush, which only the MySQL tests had seen. |
+| `continue` → `break` over ignored statements | What came after an ignored statement was not compared. |
+
+What is left is equivalent, wording, or a run that is quoted instead of another of the same
+statement.
+
+`tests/test_internals.py` cannot run on mutated code, since it looks for functions that
+mutmut has replaced. Take it out of the copy, and check `_may_be_pages` by hand with it.
+
 ## Benchmarks
 
 ```bash

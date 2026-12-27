@@ -116,10 +116,33 @@ splitting a long list of ids. Neither is reported:
 - **ranges of a key**: `id >= 0 AND id < 1000`, then `id >= 1000 AND id < 2000`, each
   starting where the last one ended
 
-`text()` and driver-level SQL do not say what a parameter is for, so pages written
-that way still count as a repeat. A loop that happens to walk a text key in order,
-such as "the ten names after this one" for customers sorted by name, looks like
-paging and is missed.
+Pages written as `text()` are known by the words in front of the values: `LIMIT 10
+OFFSET :start`, or `WHERE id > :last ... LIMIT 10`.
+
+A shorter list is a chunk where the loop says so: `for start in range(0, len(ids), 20)`, or a
+function called `batched`, `chunks` or the like. Without that, two ids at a time look the
+same as the two lines of each order, and are reported.
+
+A loop that happens to walk a text key in order, such as "the ten names after this one" for
+customers sorted by name, looks like paging and is missed.
+
+### Waiting for an answer
+
+Asking the same question again is a repeat when each item of a list asks it, and none when the
+code waits for the answer to change. queryspy reads the source of the loop to tell:
+
+```python
+while session.scalar(select(Job.state).where(Job.id == job_id)) != "done":
+    time.sleep(1)  # not reported: the answer decides whether to go on
+
+for order in orders:
+    session.scalar(select(Settings.currency))  # reported: one answer would do
+```
+
+The same goes for `session.refresh(job)` until `job.state` changes, and for a queue that is
+read until nothing is left. The values have to be the same every time, and the loop has to be
+a `while` or a number of attempts, such as `for attempt in range(5)`. Where the source cannot
+be read, the repeat is reported.
 
 ## Turning the others on
 
@@ -482,6 +505,25 @@ Those between the start and the end of the test function, wherever they run:
 
 This holds for findings and for query budgets alike.
 
+### Checking the set-up too
+
+A fixture that calls your code can have an N+1 like any other caller. With
+`queryspy_fixtures = true` each fixture, and each `setUp()`, is looked at on its own:
+
+```text
+queryspy: found in what runs before the tests
+
+N+1 detected: 40 queries for Order.lines (lazy load)
+  triggered from app/invoices.py:18 in create_all()
+  fix: .options(selectinload(Order.lines))
+```
+
+It fails the run and not a test, once for each place, however many tests use the fixture. The
+kinds are those of `queryspy_fail_on`, without the two that need the whole suite. A loop that a
+fixture writes itself is left alone, like one in a test, and budgets and markers do not apply.
+What runs after a `yield`, in `tearDown()` or in a cleanup is never looked at. pytest's own
+`setup_method()` and `setUpClass()` are not looked at either.
+
 ## What it will not flag
 
 A tool that flags correct code gets uninstalled the same day, so the
@@ -503,6 +545,7 @@ None of these produce a finding:
 - the same call made twice, one after the other, in a test or in the code it calls
 - a loop written in a test
 - pages of a result, and a long list or range of ids split into chunks
+- polling: the same question until its answer changes
 - the two looks SQLAlchemy takes at a one-to-one relationship when it gets a new object
 - `refresh()` right after the flush that wrote the object
 - the `SELECT` the ORM runs by itself before a bulk `update()` or `delete()`

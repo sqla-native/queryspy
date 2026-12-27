@@ -157,6 +157,14 @@ def saved_the_quick_way(session: Session) -> None:
 
 
 @silent
+def lines_deleted_for_two_orders_at_a_time(session: Session) -> None:
+    orders = session.scalars(select(Order.id).order_by(Order.id)).all()
+    for start in range(0, len(orders), 2):
+        some = orders[start : start + 2]
+        session.execute(delete(OrderLine).where(OrderLine.order_id.in_(some)))
+
+
+@silent
 def a_whole_tree_in_one_flush(session: Session) -> None:
     area = Area(name="New")
     area.stalls = [
@@ -225,3 +233,15 @@ def two_updates_of_different_things(session: Session) -> None:
     session.execute(update(Product).where(Product.id == 1).values(amount=1))
     session.execute(update(Stall).where(Stall.id == 1).values(name="Soup"))
     session.execute(update(Order).where(Order.id == 1).values(state="paid"))
+
+
+@found(write_loop="UPDATE ticket")
+def taken_from_a_queue_one_by_one(session: Session) -> int:
+    """Asking for the next one is how a queue works. Only the writes could go together."""
+    cheap = select(Ticket).where(Ticket.price == 10).order_by(Ticket.id).limit(1)
+    done = 0
+    while ticket := session.scalars(cheap).first():
+        ticket.price, done = 11, done + 1
+        if done == 4:
+            break
+    return done

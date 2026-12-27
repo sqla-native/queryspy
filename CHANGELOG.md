@@ -28,9 +28,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   say what exactly.
 
   All four are off until you name them.
+- **`assert_constant_queries()`: more data must not mean more queries.** Measure the same work
+  twice, with more rows the second time. It fails with every statement that ran more often, and
+  needs no threshold.
+- **`ignore()` takes the kinds to ignore**, as in `ignore("lazy_load")`. Anything else in the block
+  is still reported. Without a name it ignores everything, as before.
+- **A run of the whole suite names each `ignore()` and each `allow_n_plus_one=True` that hid
+  nothing**, so they can be removed. It fails nothing.
+- **`queryspy_fixtures = true` checks what runs before a test**: fixtures, and `setUp()` of a
+  `unittest.TestCase`. A finding fails the run once, and not every test that uses the fixture.
 - `record()` and both middlewares take `kinds=`, with the same names as
   `queryspy_fail_on`.
-- `BlockingQueryError`, `MissingIndexError`, `UnusedEagerLoadError` and `UnusedColumnError`.
+- `BlockingQueryError`, `MissingIndexError`, `UnusedEagerLoadError`, `UnusedColumnError` and
+  `QueryGrowthError`.
 - A page in the docs with every scenario that is checked, and the ones that do not work yet.
 - A pytest run says when queryspy cannot read something in the installed SQLAlchemy, and
   what that means for the findings. Each part of SQLAlchemy it uses without a documented
@@ -50,6 +60,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Pages by several columns and a table read in ranges of its key are no longer reported as a
   repeat, nor are the two looks SQLAlchemy takes at a one-to-one relationship when it gets a
   new object.
+
+- **The same query asked until its answer changes is no longer reported**: polling, `refresh()`
+  in a loop that waits, and a queue read until it is empty. queryspy reads the source of the loop,
+  and one that goes over items is still a repeat.
+- Pages written as `text()` are no longer reported, and neither are short pieces of a list where the
+  loop says that it splits one.
+- `QueryRecord.ignored` can no longer be passed in. `QueryRecord.ignores` holds the blocks.
 
 ### Fixed
 

@@ -15,6 +15,7 @@ __all__ = [
     "UNUSED_COLUMN",
     "UNUSED_EAGER_LOAD",
     "WRITE_LOOP",
+    "names_of",
     "parse_kinds",
     "requested_kinds",
 ]
@@ -67,6 +68,13 @@ def parse_kinds(value: str | Iterable[str]) -> frozenset[str]:
             expected = ", ".join(("none", "n_plus_one", *KINDS))
             raise ValueError(f"unknown value {name!r}; expected one of {expected}")
     return frozenset(kinds)
+
+
+def names_of(kinds: frozenset[str]) -> list[str]:
+    """The shortest way to name these kinds, in the order they are documented."""
+    if not kinds.issuperset(N_PLUS_ONE_KINDS):
+        return [kind for kind in KINDS if kind in kinds]
+    return ["n_plus_one", *(kind for kind in KINDS if kind in kinds.difference(N_PLUS_ONE_KINDS))]
 
 
 def requested_kinds(
