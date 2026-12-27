@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-27
+
 ### Fixed
 
 - A baseline now keeps a repeated statement whose table has a name of three or more parts, such
@@ -152,6 +154,16 @@ A baseline may list loops that were in tests, or requests sent at the same time.
 reported as stale: prune them with `--queryspy-baseline-prune`. It may also be missing a second
 place in a test it already lists, which 0.11 did not report: fix it, or record it with
 `--queryspy-baseline-update`.
+
+## [0.11.3] - 2026-12-27
+
+### Fixed
+
+- A baseline now keeps a repeated statement whose table has a name of three or more parts, such
+  as `db.schema.table` in `text()`. The finding was reported as new on every run, and its entry
+  as no longer occurring. Existing files match without an update.
+
+The same fix is in 0.13.1.
 
 ## [0.11.2] - 2026-12-27
 
@@ -670,9 +682,11 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.13.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.13.1
 [0.13.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.13.0
 [0.12.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.12.1
 [0.12.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.12.0
+[0.11.3]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.3
 [0.11.2]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.2
 [0.11.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.1
 [0.11.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.0
