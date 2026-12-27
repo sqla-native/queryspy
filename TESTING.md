@@ -313,6 +313,27 @@ Scoped to `_ignore_list`, `_shapes`, `_suite`, and what changed in `_detect`, `_
 What runs in a pytest of its own is out of reach for mutmut: apply those by hand. Add one
 change that does nothing to every such list. If it is reported as killed, no test ran.
 
+### The audit of the concurrent requests (2026-12-27)
+
+Scoped by hand to `_concurrent` and `_tasks`, and to what changed in `_steps`, `_recorder`,
+`_batches`, `_purpose`, `_indexes` and `_loads`. What survived is now pinned, or gone where
+the code turned out to do nothing:
+
+| Mutation | What it proved was unchecked |
+| --- | --- |
+| `co_cellvars` or `co_freevars` left out | A request that a function inside uses, which Python keeps apart. |
+| a plain test asked outside of a task | An application that asks itself, one request after the other. |
+| the write half of `ignores_of_use` | An `ignore()` around rows that a library writes for the test. |
+| pages by a number that skip a row | Told from the next few rows after each item only by being numbers. |
+
+Mutations did not find a race. A worker thread is given to the next request before the last
+one has woken up, so two requests named the same thread, about once in 200 runs and only on
+a busy machine. Repeat what reads another thread, with several runs side by side:
+
+```bash
+for i in 1 2 3 4 5 6; do (for n in $(seq 25); do pytest -q tests/test_concurrent_requests.py; done) & done; wait
+```
+
 ## Benchmarks
 
 ```bash

@@ -278,11 +278,15 @@ class Recorder:
         """Every problem visible in what has been recorded so far, worst first."""
         by_step = self.steps is not None
         reads = [*self.orm_records, *self.core_records]
-        asked = self._asked_for_in_a_loop
         return [
-            *detect(reads, threshold=threshold, by_step=by_step, asked_for=asked),
+            *detect(
+                reads, threshold=threshold, by_step=by_step, asked_for=self._asked_for_in_a_loop
+            ),
             *detect_writes(
-                self.write_records, threshold=threshold, by_step=by_step, asked_for=asked
+                self.write_records,
+                threshold=threshold,
+                by_step=by_step,
+                asked_for=self._written_by_the_test,
             ),
             *detect_cartesian(self.cartesian_records),
             *detect_events(self.event_records),
@@ -319,6 +323,7 @@ class Recorder:
             threshold=threshold,
             by_step=by_step,
             asked_for=self._asked_for_in_a_loop,
+            written_for=self._written_by_the_test,
         )
         return {
             block: block in of_use
@@ -329,6 +334,10 @@ class Recorder:
     def _asked_for_in_a_loop(self, step: Step | None) -> bool:
         steps = self.steps
         return steps is not None and not self.test_loops and steps.is_asked_for_in_a_loop(step)
+
+    def _written_by_the_test(self, step: Step | None) -> bool:
+        steps = self.steps
+        return steps is not None and not self.test_loops and steps.is_written_by_the_test(step)
 
     def _wants(self, kind: str) -> bool:
         """Whether to record a kind that is known without its session, and that a
@@ -764,7 +773,10 @@ def _on_external_call(method: str, host: str) -> None:
 
 def _on_loading_query(state: ORMExecuteState) -> None:
     """Follow what is loaded by a query that the application sends."""
-    if not state.is_select or state.is_relationship_load:
+    if not state.is_select:
+        return
+    if state.is_relationship_load:
+        _loads.carry_on(state)
         return
     listeners = [
         rec

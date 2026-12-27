@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
+from typing import Any
+
 import pytest
-from festival.mistakes import Shows, programme
+from festival.correct import awaited_attribute_of_one_object
+from festival.mistakes import Shows, awaited_one_by_one, programme
 from festival.models import UPCOMING, Show
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
+
+from .conftest import async_session
 
 
 def _tickets(show: Show) -> int:
@@ -40,3 +48,24 @@ def test_found_loop_of_the_application_in_each_pass(session: Session) -> None:
     for _ in range(4):
         programme(session)
         session.expire_all()
+
+
+def _three_at_once(work: Callable[[AsyncSession], Any]) -> None:
+    """The same function three times, each with a session of its own."""
+
+    async def once() -> None:
+        async with async_session() as session:
+            await work(session)
+
+    async def main() -> None:
+        await asyncio.gather(once(), once(), once())
+
+    asyncio.run(main())
+
+
+def test_silent_three_at_once() -> None:
+    _three_at_once(awaited_attribute_of_one_object)
+
+
+def test_found_loop_of_the_application_three_at_once() -> None:
+    _three_at_once(awaited_one_by_one)

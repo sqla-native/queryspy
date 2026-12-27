@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING, Any
 from ._batches import is_batched, is_one_question
 from ._kinds import CALL_IN_TRANSACTION, CARTESIAN_LOAD, KINDS, WRITE_LOOP
 from ._loads import Use, uses
-from ._purpose import splits_a_list, waits_for_an_answer
+from ._purpose import splits_a_list, starts_from_each_item, waits_for_an_answer
 from ._reads import Load
 from ._sql import render
 from ._writes import describe, writes_on_purpose
@@ -279,7 +279,7 @@ def _on_purpose(group: list[QueryRecord]) -> bool:
     """Whether one statement repeats because the work is done that way: a page or a
     piece of a list at a time, or until its answer changes."""
     runs = [(record.statement, record.parameters) for record in group]
-    if is_batched(runs, lambda: splits_a_list(group)):
+    if is_batched(runs, lambda: splits_a_list(group), lambda: starts_from_each_item(group)):
         return True
     return is_one_question(runs) and waits_for_an_answer(group)
 
@@ -347,10 +347,11 @@ def ignores_of_use(
     threshold: int,
     by_step: bool,
     asked_for: AskedFor,
+    written_for: AskedFor,
 ) -> set[Ignore]:
     """The ``ignore()`` blocks without which more would be reported about these."""
     of_reads = _Repeats(reads, threshold, by_step, asked_for, heeds_ignores=False)
-    of_writes = _Repeats(writes, threshold, by_step, asked_for, heeds_ignores=False)
+    of_writes = _Repeats(writes, threshold, by_step, written_for, heeds_ignores=False)
     _reads_of(of_reads)
     _writes_of(of_writes)
     return of_reads.of_use | of_writes.of_use

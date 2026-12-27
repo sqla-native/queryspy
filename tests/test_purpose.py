@@ -15,12 +15,15 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from queryspy import AppFrame, Finding, QueryRecord, record
 from queryspy._purpose import waits_for_an_answer
 from queryspy._recorder import _plain_record
 from queryspy._steps import TestSteps
+
+from .conftest import User
 
 _numbers = itertools.count()
 
@@ -198,7 +201,7 @@ MODULE = """
 import itertools
 from types import SimpleNamespace
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from tests.conftest import User
 
 QUESTION = select(User.name).where(User.id == 1)
@@ -213,6 +216,11 @@ def SOME(keys):
     return select(User).where(User.id.in_(keys))
 
 
+AFTER = select(User.name).order_by(User.name).limit(2)
+BEFORE = select(User.name).order_by(User.name.desc()).limit(2)
+NAMES = ["u0", "u2", "u4"]
+
+
 def _until(times):
     asked = itertools.count(1)
     return lambda: "u0" if next(asked) == times else "somebody else"
@@ -222,6 +230,79 @@ def work(session, this):
     stop = _until(3)
 {body}
 """
+
+AFTER_EACH = {
+    "in a list": """
+        [session.execute(AFTER.where(User.name > name)).all() for name in NAMES]
+    """,
+    "before each": """
+        for name in reversed(NAMES):
+            session.execute(BEFORE.where(User.name < name)).all()
+    """,
+    "with a statement of its own": """
+        for name in NAMES:
+            after = AFTER.where(User.name > name)
+            session.execute(after).all()
+    """,
+    "of an object": """
+        for user in map(lambda name: SimpleNamespace(name=name), NAMES):
+            session.execute(AFTER.where(User.name >= user.name)).all()
+    """,
+    "of a pair": """
+        for _number, (name, _other) in enumerate(zip(NAMES, NAMES)):
+            session.execute(AFTER.where(name < User.name)).all()
+    """,
+    "by two columns": """
+        for name in NAMES:
+            session.execute(AFTER.where(tuple_(User.name, User.id) > (name, 0))).all()
+    """,
+    "by two columns that change": """
+        for number, name in enumerate(NAMES):
+            session.execute(AFTER.where(tuple_(User.name, User.id) > (name, number))).all()
+    """,
+}
+
+PAGES = {
+    "until none is left": """
+        last = ""
+        while names := session.scalars(AFTER.where(User.name > last)).all():
+            last = names[-1]
+    """,
+    "a number of times": """
+        last = ""
+        for number in range(2):
+            last = session.scalars(AFTER.where(User.name > last)).all()[-1]
+            assert number < 3
+    """,
+    "from every tenth": """
+        for name in this.batched(NAMES, 1):
+            session.scalars(AFTER.where(User.name > name[0])).all()
+    """,
+    "a prepared query each": """
+        for statement in [AFTER.where(User.name > name) for name in NAMES]:
+            session.scalars(statement).all()
+    """,
+    "with a comparison of something else": """
+        last = ""
+        for _name in NAMES[1:]:
+            last = session.scalars(AFTER.where(User.name > last)).all()[-1]
+    """,
+    "with an item that is only looked for": """
+        last = ""
+        for name in NAMES[1:]:
+            last = session.scalars(AFTER.where(User.name > last)).all()[-1]
+            assert name != last or name in NAMES
+    """,
+    "by numbers that skip a page": """
+        by_number = select(User.id).order_by(User.id).limit(2)
+        for start in (0, 2, 4):
+            session.scalars(by_number.where(User.id > start)).all()
+    """,
+    "as long as a chunk": """
+        for name in NAMES:
+            session.scalars(AFTER.where(User.name > name).limit(50)).all()
+    """,
+}
 
 Findings = Callable[[str], list[Finding]]
 
@@ -278,6 +359,24 @@ def test_a_short_piece_of_a_list_is_left_alone(said_about: Findings, body: str) 
 @pytest.mark.parametrize("body", LISTS.values(), ids=LISTS)
 def test_a_short_list_for_each_item_is_reported(said_about: Findings, body: str) -> None:
     assert [finding.kind for finding in said_about(body)] == ["repeated_statement"]
+
+
+@pytest.mark.parametrize("body", AFTER_EACH.values(), ids=AFTER_EACH)
+def test_the_next_few_after_each_item_are_no_pages(said_about: Findings, body: str) -> None:
+    assert [finding.kind for finding in said_about(body)] == ["repeated_statement"]
+
+
+@pytest.mark.parametrize("body", PAGES.values(), ids=PAGES)
+def test_pages_by_a_key_that_is_no_number(said_about: Findings, body: str) -> None:
+    assert said_about(body) == []
+
+
+def test_pages_without_a_source_stay_pages(session: Session) -> None:
+    with record(capture_stacks=False) as spy:
+        for name in ("u0", "u2"):
+            after = select(User.name).order_by(User.name).limit(2)
+            session.scalars(after.where(User.name > name)).all()
+    assert spy.findings() == []
 
 
 @pytest.mark.parametrize(

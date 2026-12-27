@@ -32,6 +32,8 @@ from sqlalchemy.pool import StaticPool
 from queryspy import Finding, Recorder, _loads, _reads, ignore, record
 from queryspy._recorder import listeners_installed
 
+from .conftest import SUBQUERIES_FOLLOWED
+
 
 class Base(AsyncAttrs, DeclarativeBase):
     pass
@@ -180,16 +182,51 @@ def test_a_delete_reads_what_it_cascades_to(engine: Engine, cascade: bool) -> No
 
 
 @pytest.mark.parametrize("outer", LOADERS)
-@pytest.mark.parametrize("inner", ["selectinload", "joinedload"])
+@pytest.mark.parametrize("inner", ["selectinload", "joinedload", "subqueryload"])
 def test_only_the_topmost_link_of_a_chain_is_named(engine: Engine, outer: Any, inner: str) -> None:
     chain = getattr(outer(Customer.orders), inner)(Order.lines)
-    # The query of a ``subqueryload()`` does not say which one it belongs to.
-    last_link = [] if outer is subqueryload else ["Order.lines"]
+    is_seen = SUBQUERIES_FOLLOWED or outer is not subqueryload
+    last_link = ["Order.lines"] if is_seen else []
     assert _labels(engine, lambda s: _customers(s, chain)) == ["Customer.orders"]
     assert _labels(engine, lambda s: [c.orders for c in _customers(s, chain)]) == last_link
     assert (
         _labels(engine, lambda s: [o.lines for c in _customers(s, chain) for o in c.orders]) == []
     )
+
+
+def test_below_a_subquery_that_found_nothing(engine: Engine) -> None:
+    chain = subqueryload(Customer.orders).selectinload(Order.lines)
+
+    def no_customer(session: Session) -> None:
+        assert session.scalars(select(Customer).where(Customer.id == 9).options(chain)).all() == []
+
+    def no_lines(session: Session) -> None:
+        third = select(Customer).where(Customer.id == 3).options(chain)
+        assert [customer.orders for customer in session.scalars(third)] == [[]]
+
+    assert _labels(engine, no_customer) == []
+    assert _labels(engine, no_lines) == []
+
+
+def test_two_queries_with_a_subquery_each(engine: Engine) -> None:
+    """What each brings belongs to it, also when their rows are fetched in turns."""
+    chain = subqueryload(Customer.orders).selectinload(Order.lines)
+
+    def send_one(session: Session) -> Any:
+        return session.scalars(select(Customer).options(chain))
+
+    def send_another(session: Session) -> Any:
+        return session.scalars(select(Customer).options(chain))
+
+    with (
+        record(kinds="unused_eager_load") as spy,
+        Session(engine) as first,
+        Session(engine) as second,
+    ):
+        for one, another in zip(send_one(first), send_another(second), strict=True):
+            assert len([order.lines for order in one.orders]) == len(another.orders)
+    found = [(f.label, f.frame.function) for f in _unused(spy) if f.frame is not None]
+    assert found == ([("Order.lines", "send_another")] if SUBQUERIES_FOLLOWED else [])
 
 
 def test_the_place_is_where_the_query_was_sent(engine: Engine) -> None:

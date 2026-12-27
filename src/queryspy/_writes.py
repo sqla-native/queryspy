@@ -22,7 +22,7 @@ from sqlalchemy.sql.elements import BindParameter
 
 from ._batches import is_batched
 from ._internals import values_of_many_rows
-from ._purpose import splits_a_list
+from ._purpose import splits_a_list, starts_from_each_item
 
 if TYPE_CHECKING:
     from ._recorder import QueryRecord
@@ -158,5 +158,6 @@ def writes_on_purpose(group: list[QueryRecord]) -> bool:
         or is_batched(
             ((record.statement, record.parameters) for record in group),
             is_split=partial(splits_a_list, group),
+            is_per_item=partial(starts_from_each_item, group),
         )
     )

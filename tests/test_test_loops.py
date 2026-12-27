@@ -213,6 +213,63 @@ def test_a_library_that_calls_a_helper_of_the_suite_in_a_loop(
     assert outcomes(project) == {expected: 1}
 
 
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("create_batch(3, lambda n: add(session, n))", "passed"),
+        ("create_batch(3, lambda n: new_user(session, n))", "failed"),
+        ("new_users(session)", "failed"),
+    ],
+)
+def test_a_library_that_writes_for_the_test(
+    project: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, line: str, expected: str
+) -> None:
+    """A factory flushes every object it builds. Its loop is in no code of the project, so
+    it is the application's only when the application is on the way."""
+    library = project.path / "lib"
+    library.mkdir()
+    (library / "batches.py").write_text(BATCH)
+    monkeypatch.setitem(_frames._LIBRARY_VERDICTS, str(library / "batches.py"), True)
+    (project.path / "signup.py").write_text(
+        "from batches import create_batch\nfrom shop import User\n\n\n"
+        "def new_user(session, n):\n    session.add(User(name=f'new{n}'))\n    session.flush()\n"
+        "\n\ndef new_users(session):\n    create_batch(3, lambda n: new_user(session, n))\n"
+    )
+    project.makeini("[pytest]\npythonpath = . lib\nqueryspy_fail_on = write_loop\n")
+    project.makepyfile(
+        test_it="from batches import create_batch\nfrom shop import User\n"
+        "from signup import new_user, new_users\n\n\n"
+        "def test_it(session):\n"
+        "    def add(session, n):\n"
+        "        session.add(User(name=f'new{n}'))\n        session.flush()\n"
+        f"    {line}\n"
+    )
+    assert outcomes(project) == {expected: 1}
+    assert outcomes(project, "-o", "queryspy_test_loops=true") == {"failed": 1}
+
+
+def test_an_ignore_around_a_library_that_writes_for_the_test(
+    project: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """There was nothing to ignore, which the end of the run says."""
+    library = project.path / "lib"
+    library.mkdir()
+    (library / "batches.py").write_text(BATCH)
+    monkeypatch.setitem(_frames._LIBRARY_VERDICTS, str(library / "batches.py"), True)
+    project.makeini("[pytest]\npythonpath = . lib\nqueryspy_fail_on = write_loop\n")
+    project.makepyfile(
+        test_it="from batches import create_batch\nfrom queryspy import ignore\n"
+        "from shop import User\n\n\n"
+        "def test_it(session):\n"
+        "    def add(n):\n"
+        "        session.add(User(name=f'new{n}'))\n        session.flush()\n"
+        "    with ignore('write_loop'):\n        create_batch(3, add)\n"
+    )
+    result = project.runpytest()
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["*nothing to hide in this run*", "*test_it.py:10*"])
+
+
 def test_an_application_installed_below_a_folder_called_tests(
     project: pytest.Pytester, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
@@ -323,6 +380,9 @@ def test_a_step_with_the_test_out_of_sight() -> None:
     offset = _looped()
     assert steps.is_asked_for_in_a_loop(Step(0, offset, ()))
     assert not steps.is_asked_for_in_a_loop(Step(0, None, ()))
+    # With nothing known on the way, it may as well be the application that writes.
+    assert not steps.is_written_by_the_test(Step(0, None, ()))
+    assert not steps.is_written_by_the_test(None)
     assert not steps.is_asked_for_in_a_loop(None)
 
 

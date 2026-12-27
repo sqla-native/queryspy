@@ -106,6 +106,18 @@ class Tag(Base):
     color: Mapped[str] = mapped_column(String(50))
 
 
+class Job(Base):
+    __tablename__ = "job"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    status: Mapped[str] = mapped_column(String(50))
+    retry_priority: Mapped[int] = mapped_column()
+    kind_of_work: Mapped[str] = mapped_column(String(50))
+    owner: Mapped[str] = mapped_column(String(50))
+    Type: Mapped[str] = mapped_column(String(50))
+    prototype: Mapped[str] = mapped_column(String(50))
+
+
 class Seat(Base):
     __tablename__ = "seat"
 
@@ -184,6 +196,13 @@ derived = select(Order.number.label("n")).subquery()
             "order.number",
         ),
         (select(Cash).where(Cash.place == "here"), "payment.place"),
+        (select(Job).where(Job.status == "new"), None),
+        (select(Job).where(Job.status.in_(["new", "old"])), None),
+        (select(Job).where(Job.retry_priority == 1), None),
+        (select(Job).where(Job.Type == "a"), None),
+        (select(Job).where(Job.kind_of_work == "a"), "job.kind_of_work"),
+        (select(Job).where(Job.prototype == "a"), "job.prototype"),
+        (select(Job).where(Job.status == "new", Job.owner == "me"), "job.owner"),
         (update(Order).where(Order.number == 1).values(note="x"), "order.number"),
         (delete(Order).where(Order.number == 1), "order.number"),
         (

@@ -198,7 +198,7 @@ Use a [baseline](baseline.md) for what you mean to fix, and this for what you do
 | `queryspy_fail_on = n_plus_one,unused_eager_load` | Also fail the run when [no test reads](detectors.md#unused_eager_load) what a query loads |
 | `queryspy_fail_on = n_plus_one,unused_column` | Also fail the run when [no test reads](detectors.md#unused_column) a large column that a query loads |
 | `queryspy_ignore = lazy_load User.*` | Leave findings [out everywhere](#ignoring-something-everywhere) |
-| `queryspy_test_loops = true` | Also report a repeat whose [loop is in the tests](detectors.md#repeats-are-counted-per-step-of-a-test) |
+| `queryspy_test_loops = true` | Also report a repeat whose [loop is in the tests](detectors.md#repeats-are-counted-per-step-of-a-test), or that comes from requests a test sends at once |
 | `queryspy_fixtures = true` | Also check [what fixtures and `setUp()` do](detectors.md#checking-the-set-up-too) |
 | `queryspy_budget = 10` | Maximum statements per test |
 | `queryspy_capture_stacks = false` | Skip source attribution |

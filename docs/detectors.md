@@ -123,8 +123,9 @@ A shorter list is a chunk where the loop says so: `for start in range(0, len(ids
 function called `batched`, `chunks` or the like. Without that, two ids at a time look the
 same as the two lines of each order, and are reported.
 
-A loop that happens to walk a text key in order, such as "the ten names after this one" for
-customers sorted by name, looks like paging and is missed.
+Asking for "the ten names after this one" for every customer, sorted by name, moves on like
+pages do. It is reported where the loop compares with its own item, as in
+`Customer.name > customer.name`. Where a helper makes that comparison it is missed.
 
 ### Waiting for an answer
 
@@ -273,7 +274,8 @@ see those questions; the query count and budgets do not.
 It stays quiet when any other filter of the query can use an index, and for:
 
 - `Boolean` and `Enum` columns, and the column that says which subclass a row is, where an
-  index rarely helps
+  index rarely helps. The same goes for a column whose name ends in `status`, `state`,
+  `type`, `kind`, `stage`, `role`, `level` or `priority`
 - an `OR`, a comparison with another column, `LIKE`, ranges and functions
 - a `LIMIT` over an indexed `ORDER BY`
 - views, and tables with an index on an expression
@@ -332,8 +334,8 @@ of them. These say nothing:
 - a relationship that was empty for every row
 - everything below a relationship that is itself unread: only the topmost is named
 
-Reading `obj.__dict__` directly is not seen. Two eager loads are missed: the ones
-chained below a `subqueryload()`, and the ones chained below a lazy load.
+Reading `obj.__dict__` directly is not seen. An eager load chained below a lazy load is
+missed, and before SQLAlchemy 2.0.32 one chained below a `subqueryload()` is too.
 
 SQLAlchemy has no event for reading an attribute, so this check and `unused_column`
 [replace two parts of it](design.md#the-one-patch) while they are on. No other check does.
@@ -479,8 +481,26 @@ def test_every_status(client):
 
 The same goes for a helper in `conftest.py` or below a `test` or `tests` directory. A
 helper in a test module outside of such a directory still counts as the application's.
-`queryspy_test_loops = true` reports these loops again. A loop inside a library, such as
-a serializer, that is called once per pass of a test's loop is missed.
+A loop inside a library, such as a serializer, that is called once per pass of a test's loop
+is missed.
+
+Requests that a test sends at the same time are told apart as well, and so are the tasks it
+waits for. What one of them repeats is still reported:
+
+```python
+async def test_two_buyers_and_one_seat(client):
+    await asyncio.gather(client.post("/seats/7"), client.post("/seats/7"))
+```
+
+That holds for `asyncio.gather()`, task groups, and clients in a thread pool, with an ASGI or
+a WSGI application. The same goes for requests that a helper of the tests sends one after the
+other through `TestClient`. A `gather()` that the application writes is a loop of the
+application, except where it sends requests to itself: those can be missed.
+
+For `write_loop`, rows that a library writes for the test are the test's too, such as those
+of `UserFactory.create_batch(10)`.
+
+`queryspy_test_loops = true` reports all of these again.
 
 It holds when the query is not issued under the test's own stack: through
 `TestClient`, an async client, sync and async endpoints, and middleware that

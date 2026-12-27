@@ -13,7 +13,8 @@ asked, once per table, because an index may exist in a migration alone.
 
 A query is left alone when anything in it could make up for the index: another
 filter that has one, a sort by an indexed column under a ``LIMIT``, an ``OR``. So
-are booleans and enums, which hold too few values for an index to help.
+are booleans and enums, which hold too few values for an index to help, and columns whose
+name says the same about them, such as ``status``.
 """
 
 from __future__ import annotations
@@ -37,6 +38,10 @@ __all__ = ["unindexed_filter"]
 _Columns = list[Column[Any]]
 
 _LOOKS_UP = (operators.eq, operators.in_op)
+
+_FEW_VALUES = frozenset({"kind", "level", "priority", "role", "stage", "state", "status", "type"})
+"""The last word in the name of a column that holds one of a few values, often as a plain
+string. Most rows share theirs with many others, so a database reads the table anyway."""
 
 _candidates: WeakKeyDictionary[Any, _Columns] = WeakKeyDictionary()
 """What each compiled statement filters on without an index, by its mapping.
@@ -100,6 +105,12 @@ def _sorted_by(statement: Any) -> _Columns | None:
     return [column for clause in order for column in _columns_in(clause)]
 
 
+def _holds_few_values(column: Column[Any]) -> bool:
+    if isinstance(column.type, (Boolean, Enum)):
+        return True
+    return column.name.lower().rpartition("_")[2] in _FEW_VALUES
+
+
 def _looked_up(condition: Any) -> Column[Any] | None:
     """The column a condition compares with given values."""
     if not isinstance(condition, BinaryExpression) or condition.operator not in _LOOKS_UP:
@@ -108,7 +119,7 @@ def _looked_up(condition: Any) -> Column[Any] | None:
     if not any(isinstance(side, BindParameter) for side in sides):
         return None
     columns = [column for side in sides if isinstance(side, Column) for column in _columns_in(side)]
-    return columns[0] if columns and not isinstance(columns[0].type, (Boolean, Enum)) else None
+    return columns[0] if columns and not _holds_few_values(columns[0]) else None
 
 
 def _joins(condition: Any) -> bool:

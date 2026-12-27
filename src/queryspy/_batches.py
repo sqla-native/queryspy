@@ -223,7 +223,7 @@ def _full_pages(cursor: Sequence[Any], size: int) -> bool:
     return all(abs(b - a) >= size for a, b in list(pairwise(cursor))[:-1])
 
 
-def _is_walk(runs: list[_Values]) -> bool:
+def _is_walk(runs: list[_Values], is_per_item: Callable[[], bool]) -> bool:
     """Paging, by ``OFFSET`` or by a key that every page starts after."""
     size = runs[0].limit
     if not isinstance(size, int) or size < 2 or not _all_equal(run.limit for run in runs):
@@ -236,10 +236,15 @@ def _is_walk(runs: list[_Values]) -> bool:
     moving = [bound for bound in zip(*(run.bounds for run in runs), strict=True)]
     moving = [bound for bound in moving if not _all_equal(bound)]
     if len(moving) == 1:
-        return _is_cursor(moving[0], size)
-    # Two limits that move without being one position ask for the first few of
-    # each month, say.
-    return bool(moving) and runs[0].after_a_row and _moves_on(moving)
+        found = _is_cursor(moving[0], size)
+        counts = all(isinstance(value, int) for value in moving[0])
+    else:
+        # Two limits that move without being one position ask for the first few of
+        # each month, say.
+        found, counts = bool(moving) and runs[0].after_a_row and _moves_on(moving), False
+    # The few names after each name of a sorted list move on like pages do. Only a number
+    # shows that they overlap.
+    return found and (counts or size >= _SMALLEST_CHUNK or not is_per_item())
 
 
 def _moves_on(moving: Sequence[Sequence[Any]]) -> bool:
@@ -312,19 +317,24 @@ def _may_be_pages(statement: Any) -> bool:
     return "LIMIT" in render(statement)
 
 
-def is_batched(runs: Iterable[tuple[Any, Any]], is_split: Callable[[], bool]) -> bool:
+def is_batched(
+    runs: Iterable[tuple[Any, Any]],
+    is_split: Callable[[], bool],
+    is_per_item: Callable[[], bool],
+) -> bool:
     """Whether these runs of one statement, each given as the statement and the
     parameters it was executed with, page through a result or split one list.
 
     ``is_split`` tells whether the code around them splits a list, which decides about
-    pieces that are too short to be sure of."""
+    pieces that are too short to be sure of. ``is_per_item`` tells whether it asks from
+    each item of a list, which is no way to go through pages."""
     runs = list(runs)
     try:
         if _may_be_pages(runs[0][0]):
             return True
         known = _same_but_for_the_cursor(runs)
         return bool(known) and (
-            _is_walk(known) or _is_chunked(known, is_split) or _is_split_by_key(known)
+            _is_walk(known, is_per_item) or _is_chunked(known, is_split) or _is_split_by_key(known)
         )
     except Exception:
         # The values are of the application's own types, and comparing them can

@@ -40,6 +40,7 @@ from sqlalchemy.orm import (
     mapped_column,
     relationship,
     selectinload,
+    subqueryload,
 )
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.types import UserDefinedType
@@ -48,6 +49,8 @@ from queryspy import _columns, ignore, record
 from queryspy._recorder import listeners_installed
 from queryspy._report import render_finding
 from queryspy._sql import render
+
+from .conftest import SUBQUERIES_FOLLOWED
 
 
 class Base(DeclarativeBase):
@@ -275,6 +278,16 @@ def test_what_comes_with_an_unread_relationship_is_not_reported_too(engine: Engi
     with record(kinds="unused_column,unused_eager_load") as spy, Session(engine) as session:
         _through_selectinload(session)
     assert [finding.label for finding in spy.findings()] == ["Article.body"]
+
+
+@pytest.mark.parametrize("reads", [True, False])
+def test_below_a_subquery(engine: Engine, reads: bool) -> None:
+    def work(session: Session) -> None:
+        authors = session.scalars(select(Author).options(subqueryload(Author.articles)))
+        articles = [article for author in authors for article in author.articles]
+        assert all(article.body if reads else article.title for article in articles)
+
+    assert _found(engine, work) == ([] if reads or not SUBQUERIES_FOLLOWED else BODY)
 
 
 def test_each_window_gets_the_kinds_it_asked_for(engine: Engine) -> None:

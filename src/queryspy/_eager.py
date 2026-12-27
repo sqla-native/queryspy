@@ -81,14 +81,12 @@ def asked_for(context: Any, frame: AppFrame | None) -> dict[Any, EagerLoad]:
     return loads
 
 
-def saw(
-    state: InstanceState[Any], context: Any, loads: dict[Any, EagerLoad], *, nested: bool
-) -> None:
+def saw(state: InstanceState[Any], context: Any, loads: dict[Any, EagerLoad]) -> None:
     """An object was loaded, or a part of it was."""
-    if nested:
-        for relationship in _relationships(current_path(context)):
-            if relationship in loads:
-                loads[relationship].found = True
+    # The path is empty for what the query itself selects.
+    for relationship in _relationships(current_path(context)):
+        if relationship in loads:
+            loads[relationship].found = True
     for relationship, load in loads.items():
         if state.mapper.isa(relationship.parent):
             load.found = load.found or bool(state.dict.get(load.key))
