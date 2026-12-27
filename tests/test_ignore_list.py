@@ -254,7 +254,7 @@ def test_the_example_of_the_guide_works_as_it_is_written(project: pytest.Pyteste
     example = section.split("```toml\n")[1].split("```")[0]
     assert (
         len(parse_rules(tomllib.loads(example)["tool"]["pytest"]["ini_options"]["queryspy_ignore"]))
-        == 3
+        == 4
     )
     example = example.replace("AuditLog.*", "User.*")
     project.makepyprojecttoml(example + 'queryspy_fail_on = "lazy_load"\n')

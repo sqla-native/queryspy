@@ -409,7 +409,8 @@ def test_baseline_update_records_and_does_not_fail(project: pytest.Pytester) -> 
     assert document["entries"][0]["kind"] == "lazy_load"
     assert document["entries"][0]["label"] == "User.addresses"
     # Deliberately absent: line number and count.
-    assert set(document["entries"][0]) == {"kind", "label", "file", "function"}
+    assert set(document["entries"][0]) == {"kind", "label", "file", "function", "loop"}
+    assert set(document["entries"][0]["loop"]) == {"file", "function"}
 
 
 def test_baseline_suppresses_the_known_finding(project: pytest.Pytester) -> None:

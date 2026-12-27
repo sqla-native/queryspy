@@ -4,7 +4,8 @@ A repeat of one query with the same values looks the same whether each customer 
 list asks for the settings again, or the code waits for a job to finish. A few keys in
 an ``IN`` look the same whether they are the lines of one order or a small batch. The
 queries cannot tell. The loop around them can: one that waits decides from the answer
-whether to go on, and one that splits a list says where it cuts.
+whether to go on, or sleeps between its rounds, and one that splits a list says where it
+cuts.
 
 This is only asked about a group that repeats, where the queries leave it open, so a run
 without one never reads a source file. Anything that is not recognised, a file that is
@@ -22,12 +23,19 @@ from itertools import islice
 from types import CodeType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from ._frames import AppFrame
 from ._loops import is_in_loop
 
 if TYPE_CHECKING:
     from ._recorder import QueryRecord
 
-__all__ = ["splits_a_list", "starts_from_each_item", "waits_for_an_answer"]
+__all__ = [
+    "goes_in_rounds",
+    "loop_of",
+    "splits_a_list",
+    "starts_from_each_item",
+    "waits_for_an_answer",
+]
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -57,15 +65,21 @@ def _line_of(code: CodeType, offset: int) -> int | None:
     return next(islice(code.co_positions(), offset // 2, None))[0]
 
 
-def _place(record: QueryRecord) -> tuple[str, int | None] | None:
-    """The file and line that a loop of the application comes back to: where the
-    innermost loop on the way to the query is, or else where the query was sent."""
+def _holder(code: CodeType) -> str:
+    """The function that ``code`` is written in, seen through comprehensions, which have
+    a frame of their own in some versions of Python only."""
+    return code.co_qualname.split(".<locals>.<")[0].rpartition(".")[2]
+
+
+def loop_of(record: QueryRecord) -> AppFrame | None:
+    """The innermost loop on the way to the query: the line in it that comes round
+    again. Known only for a window that follows a test."""
     path = () if record.step is None else record.step.path
     for code, offset in path:
         if is_in_loop(code, offset):
-            return code.co_filename, _line_of(code, offset)
-    frame = record.frame
-    return None if frame is None else (frame.filename, frame.lineno)
+            line = _line_of(code, offset) or code.co_firstlineno
+            return AppFrame(code.co_filename, line, _holder(code))
+    return None
 
 
 def _covers(node: Any, line: int) -> bool:
@@ -107,10 +121,8 @@ def _loop_at(filename: str, line: int) -> _Loop | None:
 
 
 def _loop_around(record: QueryRecord) -> _Loop | None:
-    place = _place(record)
-    if place is None or place[1] is None:
-        return None
-    return _loop_at(place[0], place[1])
+    place = loop_of(record) or record.frame
+    return None if place is None else _loop_at(place.filename, place.lineno)
 
 
 # --------------------------------------------------------------------------- waiting
@@ -165,6 +177,22 @@ def waits_for_an_answer(group: list[QueryRecord]) -> bool:
     """Whether the loop around these runs of one query goes on or stops by what it
     answers: it polls for a change, or takes the next one until nothing is left."""
     return all(loop is not None and _waits(loop) for loop in map(_loop_around, group))
+
+
+def _sleeps(node: Any) -> bool:
+    """Whether an expression waits for time to pass. ``sleep(0)`` only lets others run."""
+    if not isinstance(node, ast.Call) or _called(node).strip("_") != "sleep":
+        return False
+    return not any(isinstance(part, ast.Constant) and part.value == 0 for part in node.args)
+
+
+def goes_in_rounds(group: list[QueryRecord]) -> bool:
+    """Whether the loop around these runs of one query is one that sleeps and looks again,
+    as a worker does. Each round is work of its own, and no query could do two at once."""
+    return all(
+        loop is not None and isinstance(loop.node, ast.While) and any(map(_sleeps, _own(loop.node)))
+        for loop in map(_loop_around, group)
+    )
 
 
 # ------------------------------------------------------------------------- splitting

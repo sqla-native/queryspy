@@ -31,6 +31,12 @@ new ``WHERE``, join, ``DISTINCT`` or call site is still new. The label stays
 readable SQL, so a baseline diff still says what changed. Files written before
 0.8 are reshaped as they are read.
 
+**The loop is a part of it.** A project that keeps its queries in functions of their own
+has the loops elsewhere, and a new loop over a function that is already in the file is a
+new N+1. The loop is known by its file and function, like the query. An entry without one,
+as every file from before 0.13 has, stands for any loop, and so does a finding whose loop
+is not known.
+
 **It also excludes which test found it.** Findings are attributed to the ORM
 call site, so two tests exercising the same helper produce one entry, not two.
 That is the intent: a baseline tracks code locations that have a problem, not
@@ -44,7 +50,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -144,28 +150,65 @@ class BaselineEntry:
     label: str
     file: str | None
     function: str | None
+    loop_file: str | None = None
+    loop_function: str | None = None
+
+    @property
+    def of_any_loop(self) -> BaselineEntry:
+        return replace(self, loop_file=None, loop_function=None)
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        item: dict[str, Any] = {
             "kind": self.kind,
             "label": self.label,
             "file": self.file,
             "function": self.function,
         }
+        if self.loop_file:
+            item["loop"] = {"file": self.loop_file, "function": self.loop_function}
+        return item
 
     def __str__(self) -> str:
         where = f" at {self.file}:{self.function}()" if self.file else ""
-        return f"{self.kind} {self.label}{where}"
+        loop = f" in a loop at {self.loop_file}:{self.loop_function}()" if self.loop_file else ""
+        return f"{self.kind} {self.label}{where}{loop}"
+
+
+def _order(entry: BaselineEntry) -> tuple[str, ...]:
+    return (
+        entry.kind,
+        entry.label,
+        entry.file or "",
+        entry.function or "",
+        entry.loop_file or "",
+        entry.loop_function or "",
+    )
+
+
+class _Known:
+    """Whether an entry is one of ``entries``, by a loop that either side may not know."""
+
+    def __init__(self, entries: Iterable[BaselineEntry]) -> None:
+        self._entries = frozenset(entries)
+        self._of_some_loop = {entry.of_any_loop for entry in self._entries}
+
+    def __contains__(self, entry: BaselineEntry) -> bool:
+        anywhere = entry.of_any_loop
+        if entry == anywhere:
+            return entry in self._of_some_loop
+        return entry in self._entries or anywhere in self._entries
 
 
 def entry_for(finding: Finding, *, root: str | None = None) -> BaselineEntry:
     """The baseline identity of a finding."""
-    frame = finding.frame
+    frame, loop = finding.frame, finding.loop
     return BaselineEntry(
         kind=finding.kind,
         label=identity_label(finding.kind, finding.label),
         file=None if frame is None else relative_to(frame.filename, root),
         function=None if frame is None else frame.function,
+        loop_file=None if loop is None else relative_to(loop.filename, root),
+        loop_function=None if loop is None else loop.function,
     )
 
 
@@ -184,11 +227,14 @@ def load(path: Path) -> set[BaselineEntry]:
 
 def _entry_from(item: dict[str, Any]) -> BaselineEntry:
     """The identity of one entry as the file holds it."""
+    loop = item.get("loop") or {}
     return BaselineEntry(
         kind=item["kind"],
         label=identity_label(item["kind"], item["label"]),
         file=item.get("file"),
         function=item.get("function"),
+        loop_file=loop.get("file"),
+        loop_function=loop.get("function"),
     )
 
 
@@ -203,8 +249,7 @@ def save(
     """Write a baseline from these findings, and from the entries to ``keep``. Returns
     how many were recorded."""
     entries = sorted(
-        {entry_for(finding, root=root) for finding in findings}.union(keep),
-        key=lambda e: (e.kind, e.label, e.file or "", e.function or ""),
+        {entry_for(finding, root=root) for finding in findings}.union(keep), key=_order
     )
     document = {
         "tool": "queryspy",
@@ -249,8 +294,9 @@ def split(
     """Partition findings into (new, already known)."""
     new: list[Finding] = []
     known: list[Finding] = []
+    tolerated = _Known(baseline)
     for finding in findings:
-        target = known if entry_for(finding, root=root) in baseline else new
+        target = known if entry_for(finding, root=root) in tolerated else new
         target.append(finding)
     return new, known
 
@@ -263,5 +309,5 @@ def stale(
     Surfaced so the file gets pruned as things improve, rather than quietly
     accumulating entries that protect nothing.
     """
-    occurred = {entry_for(finding, root=root) for finding in seen}
-    return sorted(baseline - occurred, key=lambda e: (e.kind, e.label))
+    occurred = _Known(entry_for(finding, root=root) for finding in seen)
+    return sorted((entry for entry in baseline if entry not in occurred), key=_order)

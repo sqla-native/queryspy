@@ -6,6 +6,7 @@ One line for each, written the way a run prints a baseline entry::
     lazy_load AuditLog.*
     repeated_statement SELECT ... FROM setting* at app/settings.py
     n_plus_one * at app/admin/*:export()
+    lazy_load User.addresses at app/users.py:cities() in a loop at app/report.py:rows()
 
 ``*`` stands for anything, and is the only character with a meaning of its own: a label
 can be SQL, where ``?`` and ``[`` are ordinary.
@@ -25,8 +26,11 @@ __all__ = ["Rule", "keep_reported", "parse_rules"]
 
 # `` at app/models.py:load()``. A label can hold the word too, so what comes after it has
 # to be a file: a name that ends in ``.py``, or a pattern.
+_FILE = r"[^\s:]*(?:\.py|\*[^\s:]*)"
+_FUNCTION = r"[^\s()]+"
 _PLACE = re.compile(
-    r" at (?P<file>[^\s:]*(?:\.py|\*[^\s:]*))(?::(?P<function>[^\s()]+)(?:\(\))?)?$"
+    rf" at (?P<file>{_FILE})(?::(?P<function>{_FUNCTION})(?:\(\))?)?"
+    rf"(?: in a loop at (?P<loop_file>{_FILE})(?::(?P<loop_function>{_FUNCTION})(?:\(\))?)?)?$"
 )
 
 
@@ -37,12 +41,15 @@ class Rule:
     text: str
     kinds: frozenset[str]
     label: str
-    file: str
-    function: str
+    file: str = "*"
+    function: str = "*"
+    loop_file: str = "*"
+    loop_function: str = "*"
 
     @property
     def has_place(self) -> bool:
-        return (self.file, self.function) != ("*", "*")
+        places = {self.file, self.function, self.loop_file, self.loop_function}
+        return places != {"*"}
 
     def covers(self, finding: Finding, root: str | None) -> bool:
         if finding.kind not in self.kinds:
@@ -52,9 +59,13 @@ class Rule:
         pattern = identity_label(finding.kind, self.label)
         return (
             (_fits(entry.label, pattern) or _fits(finding.label, self.label))
-            and _fits((entry.file or "").replace("\\", "/"), self.file)
-            and _fits(entry.function or "", self.function)
+            and _is_at(entry.file, entry.function, self.file, self.function)
+            and _is_at(entry.loop_file, entry.loop_function, self.loop_file, self.loop_function)
         )
+
+
+def _is_at(file: str | None, function: str | None, in_file: str, in_function: str) -> bool:
+    return _fits((file or "").replace("\\", "/"), in_file) and _fits(function or "", in_function)
 
 
 def _fits(value: str, pattern: str) -> bool:
@@ -73,8 +84,8 @@ def _parse(line: str) -> Rule:
             f"{text!r} needs a kind and a label, such as 'lazy_load User.addresses' "
             "or 'lazy_load *'"
         )
-    file, function = ("*", None) if place is None else place.group("file", "function")
-    return Rule(text, kinds, label, file, function or "*")
+    places = {} if place is None else place.groupdict("*")
+    return Rule(text, kinds, label, **places)
 
 
 def parse_rules(lines: str | Iterable[str]) -> tuple[Rule, ...]:

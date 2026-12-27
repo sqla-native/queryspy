@@ -31,12 +31,14 @@ __all__ = ["SetUps", "once_each"]
 
 
 def once_each(findings: Iterable[Finding]) -> list[Finding]:
-    """One finding for each thing and place, by the set-up where it repeats most."""
+    """One finding for each thing, place and loop, by the set-up where it repeats most."""
     places: dict[tuple[Any, ...], Finding] = {}
     for finding in findings:
-        frame = finding.frame
-        place = None if frame is None else (frame.filename, frame.function)
-        key = (finding.origin, finding.kind, finding.label, place)
+        places_of = [
+            None if frame is None else (frame.filename, frame.function)
+            for frame in (finding.frame, finding.loop)
+        ]
+        key = (finding.origin, finding.kind, finding.label, *places_of)
         if key not in places or finding.count > places[key].count:
             places[key] = finding
     return list(places.values())

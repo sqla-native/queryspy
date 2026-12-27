@@ -94,6 +94,9 @@ pytest --queryspy-report=queryspy.json
 }
 ```
 
+A finding whose loop is known also has a `loop`, with the same three keys as `location`.
+SARIF has it as a related location.
+
 Format is chosen from the extension unless you pass
 `--queryspy-report-format`. Paths in the report are relative to the pytest
 rootdir, which is what code scanning needs to place an annotation.

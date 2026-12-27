@@ -357,6 +357,103 @@ def test_an_exemption_that_nothing_needs_can_go_too(project: pytest.Pytester, fa
     assert result.stdout.str().count("allow_n_plus_one=True on") == 1
 
 
+PATIENT = """
+@pytest.mark.queryspy(threshold=4)
+def test_needed(session): n_plus_one(session)
+
+
+@pytest.mark.queryspy(threshold=4)
+@pytest.mark.parametrize("loud", [True, False])
+def test_needed_once(session, loud):
+    if loud:
+        n_plus_one(session)
+
+
+@pytest.mark.queryspy(threshold=5)
+def test_not_needed(session): pass
+
+
+@pytest.mark.queryspy(threshold=2)
+def test_as_usual(session): pass
+
+
+@pytest.mark.queryspy(threshold=3)
+def test_another_kind(session):
+    list(session.scalars(select(User).where(User.name == "x")))
+
+
+@pytest.mark.queryspy(threshold=4)
+def test_ignored_too(session):
+    with queryspy.ignore("lazy_load"):
+        n_plus_one(session)
+"""
+
+
+def _says(result: pytest.RunResult) -> list[str]:
+    return [line[4:] for line in result.outlines if line.startswith("  - ")]
+
+
+@pytest.mark.parametrize("more", [(), ("--queryspy-baseline=b.json", "--queryspy-baseline-update")])
+def test_which_thresholds_can_go(project: pytest.Pytester, more: tuple[str, ...]) -> None:
+    project.makeini("[pytest]\nqueryspy_fail_on = n_plus_one\n")
+    result = _run(project, "import queryspy\nfrom shop import *\n" + PATIENT, *more)
+    result.assert_outcomes(passed=7)
+    assert _says(result) == [
+        "threshold=3 on test_it.py::test_another_kind",
+        "threshold=4 on test_it.py::test_ignored_too",
+        "threshold=5 on test_it.py::test_not_needed",
+    ]
+
+
+ONE_AND_MANY = """
+@pytest.mark.queryspy(threshold=3)
+def test_one_is_enough_for_an_index(session):
+    list(session.scalars(select(User).where(User.name == "x")))
+
+
+@pytest.mark.queryspy(threshold=4)
+def test_writes_repeat_too(session):
+    save_each(session)
+"""
+SAVE_EACH = """
+
+def save_each(session):
+    for user in session.scalars(select(User)).all():
+        user.name += "!"
+        session.flush()
+"""
+
+
+def test_a_threshold_is_for_what_repeats(project: pytest.Pytester) -> None:
+    """It never hid the lookup without an index, which the baseline does."""
+    project.makeini("[pytest]\nqueryspy_fail_on = missing_index, write_loop\n")
+    with (project.path / "shop.py").open("a") as shop:
+        shop.write(SAVE_EACH)
+    tests = "from shop import *\n" + ONE_AND_MANY
+    _run(project, tests, "--queryspy-baseline=b.json", "--queryspy-baseline-update")
+    result = _run(project, tests, "--queryspy-baseline=b.json")
+    result.assert_outcomes(passed=2)
+    assert _says(result) == ["threshold=3 on test_it.py::test_one_is_enough_for_an_index"]
+
+
+def test_a_threshold_does_not_hide_what_the_baseline_does(project: pytest.Pytester) -> None:
+    project.makeini("[pytest]\nqueryspy_fail_on = n_plus_one\n")
+    tests = (
+        "from shop import *\n\n@pytest.mark.queryspy(threshold=3)\n"
+        "def test_known(session): n_plus_one(session)\n"
+    )
+    _run(project, tests, "--queryspy-baseline=b.json", "--queryspy-baseline-update")
+    result = _run(project, tests, "--queryspy-baseline=b.json")
+    result.assert_outcomes(passed=1)
+    assert _says(result) == ["threshold=3 on test_it.py::test_known"]
+
+
+def test_a_threshold_is_not_judged_where_nothing_fails(project: pytest.Pytester) -> None:
+    project.makeini("[pytest]\nqueryspy_fail_on = missing_index\n")
+    tests = "@pytest.mark.queryspy(threshold=5)\ndef test_a(session): pass\n"
+    _run(project, tests).stdout.no_fnmatch_line(SAYS)
+
+
 TWO_CALLS = """
 import queryspy
 from sqlalchemy import update

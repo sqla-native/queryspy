@@ -103,6 +103,28 @@ Suites that adopted queryspy before 0.7 and are not ready for the Core and
 `record(orm_only=True)`): only statements the ORM runs as a `SELECT` are
 recorded. The query count and budgets still cover every statement.
 
+### Where the loop is
+
+`user_by_id()` runs one query for one user, and there is nothing to fix in it. The loop that
+calls it is what has to change, so under pytest a finding names that too:
+
+```text
+12 identical queries
+  triggered from app/queries.py:9 in user_by_id()
+  in the loop at app/reports.py:34 in monthly_report()
+```
+
+It is the innermost loop of your own code on the way to the query, for every kind that is
+about repeats: `lazy_load`, `column_load`, `repeated_statement` and `write_loop`. Two loops
+over one function are two findings, and
+[two entries in a baseline](baseline.md#what-counts-as-the-same-finding).
+
+The line is left out when the loop is around the query itself, because that is the line
+already shown. It is also left out when no loop is in sight: `map()`, a template or a
+serializer repeats the call, a function calls itself, or the loop started a task or a thread
+for each item. Outside pytest, `record()` and the middlewares name only where the query was
+sent.
+
 ### Paging and chunks
 
 Reading a table page by page repeats one statement on purpose, and so does
@@ -144,6 +166,18 @@ The same goes for `session.refresh(job)` until `job.state` changes, and for a qu
 read until nothing is left. The values have to be the same every time, and the loop has to be
 a `while` or a number of attempts, such as `for attempt in range(5)`. Where the source cannot
 be read, the repeat is reported.
+
+A `while` loop that sleeps between its rounds is left alone too, whatever it asks for. Each
+round of a worker is work of its own:
+
+```python
+while not stopping:
+    session.scalars(select(Message).where(Message.id > last)).all()  # not reported
+    time.sleep(5)
+```
+
+A `for` loop with a pause goes over items and is still reported, and so is a `for` loop inside
+of a round. `sleep(0)` only lets other tasks run, so it does not count.
 
 ## Turning the others on
 
@@ -590,5 +624,6 @@ def test_batch_job(session): ...
 
 Raise it when a small, bounded number of round trips is genuinely acceptable.
 There is no need to raise it for a test that makes the same call twice: under
-pytest it counts within [one step](#repeats-are-counted-per-step-of-a-test).
+pytest it counts within [one step](#repeats-are-counted-per-step-of-a-test). A run of the
+whole suite [names the markers](pytest.md#ignoring-a-block) whose `threshold` nothing needs.
 Prefer a query budget when what you actually care about is the total.

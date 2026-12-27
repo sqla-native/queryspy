@@ -41,7 +41,13 @@ from typing import TYPE_CHECKING, Any
 from ._batches import is_batched, is_one_question
 from ._kinds import CALL_IN_TRANSACTION, CARTESIAN_LOAD, KINDS, WRITE_LOOP
 from ._loads import Use, uses
-from ._purpose import splits_a_list, starts_from_each_item, waits_for_an_answer
+from ._purpose import (
+    goes_in_rounds,
+    loop_of,
+    splits_a_list,
+    starts_from_each_item,
+    waits_for_an_answer,
+)
 from ._reads import Load
 from ._sql import render
 from ._writes import describe, writes_on_purpose
@@ -130,6 +136,9 @@ class Finding:
     frame: AppFrame | None
     entity: str | None = None
     uselist: bool | None = None
+    loop: AppFrame | None = None
+    """The innermost loop that the queries came from, where it is known: under pytest.
+    ``frame`` is where they were sent, which is often a function that does nothing wrong."""
     origin: str | None = None
     """Where this finding came from, when something upstream knows - the pytest
     plugin fills in the test node id. Detection never sets it."""
@@ -145,6 +154,7 @@ def _build(kind: str, label: str, group: list[QueryRecord]) -> Finding:
         frame=next((r.frame for r in group if r.frame is not None), None),
         entity=first.entity,
         uselist=first.uselist,
+        loop=_loop(first),
     )
 
 
@@ -153,6 +163,11 @@ _Place = tuple[str, str] | None
 
 def _place(frame: AppFrame | None) -> _Place:
     return None if frame is None else (frame.filename, frame.function)
+
+
+def _loop(record: QueryRecord) -> AppFrame | None:
+    # Without the stacks a finding names no place, this one included.
+    return None if record.frame is None else loop_of(record)
 
 
 AskedFor = Callable[[Any], bool]
@@ -169,9 +184,10 @@ class _Repeats:
     the least. A record that one kind explains is claimed, and no later kind looks at it.
 
     With ``by_step`` a group is counted within each step of the test. What repeats in
-    several steps is still one finding for each place in the code, described by the step
-    where it repeats most. Two groups that repeat are not reported: one from a step the test has
-    ``asked_for`` in a loop, and one that is deliberate.
+    several steps is still one finding for each place in the code and each loop that leads
+    there, described by the step where it repeats most. Two groups that repeat are not
+    reported: one from a step the test has ``asked_for`` in a loop, and one that is
+    deliberate.
     """
 
     records: list[QueryRecord]
@@ -201,10 +217,12 @@ class _Repeats:
             repeated = [group for group in groups if group not in excused]
             if not repeated:
                 continue
-            places: dict[_Place, list[list[int]]] = defaultdict(list)
+            places: dict[tuple[_Place, _Place], list[list[int]]] = defaultdict(list)
             for group in repeated:
+                # All of a group came the same way, so by the same loop.
+                loop = _place(_loop(self.records[group[0]]))
                 for place, indices in self._by_place(group).items():
-                    places[place].append(indices)
+                    places[place, loop].append(indices)
             findings += [
                 _build(kind, label, self._at(max(groups, key=len))) for groups in places.values()
             ]
@@ -275,19 +293,24 @@ def _once_for_one_parent(group: list[QueryRecord]) -> bool:
     return len(parents) == 2 and None is not parents[0] == parents[1]
 
 
+def _once_or_in_rounds(group: list[QueryRecord]) -> bool:
+    return _once_for_one_parent(group) or goes_in_rounds(group)
+
+
 def _on_purpose(group: list[QueryRecord]) -> bool:
     """Whether one statement repeats because the work is done that way: a page or a
     piece of a list at a time, or until its answer changes."""
     runs = [(record.statement, record.parameters) for record in group]
     if is_batched(runs, lambda: splits_a_list(group), lambda: starts_from_each_item(group)):
         return True
-    return is_one_question(runs) and waits_for_an_answer(group)
+    return (is_one_question(runs) and waits_for_an_answer(group)) or goes_in_rounds(group)
 
 
 def _waits_for_one_object(group: list[QueryRecord]) -> bool:
     """Whether one object is refreshed until it is what the application waits for."""
     keys = {record.parent for record in group}
-    return len(keys) == 1 and keys != {None} and waits_for_an_answer(group)
+    is_one = len(keys) == 1 and keys != {None}
+    return (is_one and waits_for_an_answer(group)) or goes_in_rounds(group)
 
 
 def _statement_key(record: QueryRecord) -> str | None:
@@ -316,7 +339,7 @@ def detect(
 
 def _reads_of(repeats: _Repeats) -> list[Finding]:
     return [
-        *repeats.find("lazy_load", _lazy_key, _once_for_one_parent),
+        *repeats.find("lazy_load", _lazy_key, _once_or_in_rounds),
         *repeats.find("column_load", _column_key, _waits_for_one_object),
         *repeats.find("repeated_statement", _statement_key, _on_purpose),
     ]

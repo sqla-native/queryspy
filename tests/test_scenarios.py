@@ -99,5 +99,41 @@ def test_a_known_gap(project: Session, name: str) -> None:
     assert not _keeps(project, name, SCENARIOS[name].expected), SCENARIOS[name].gap
 
 
+REPEATS = {"lazy_load", "column_load", "repeated_statement", "write_loop"}
+NO_LOOP_IN_SIGHT = {
+    # In a library: map(), sorted(), json, Pydantic, Jinja, or SQLAlchemy and its events.
+    "serialized_by_a_helper",
+    "sorted_by_what_is_inside",
+    "json_encoder_that_knows_the_models",
+    "fastapi_response_model",
+    "fastapi_parent_in_the_response",
+    "fastapi_two_levels_of_models",
+    "template_with_a_loop",
+    "template_that_includes_another",
+    "template_with_a_filter",
+    "template_with_a_condition",
+    "lookup_in_a_listener_per_object",
+    # In the code that started the thread or the task.
+    "handed_to_a_thread_pool",
+    "thread_for_each",
+    "thread_given_the_context",
+    "session_per_task",
+    "task_group_with_a_query_each",
+    "keys_awaited_before_the_next_is_known",
+    "executor_of_the_event_loop",
+}
+
+
+def test_a_repeat_names_its_loop(project: Session) -> None:
+    """All but the ones whose loop is not on the way from the test to the query."""
+    without = {
+        name
+        for name, findings in project.findings.items()
+        for finding in findings
+        if finding["kind"] in REPEATS and "loop" not in finding
+    }
+    assert without == NO_LOOP_IN_SIGHT
+
+
 def test_every_function_was_run(project: Session) -> None:
     assert project.failures.keys() == {*SCENARIOS, *BY_THE_TESTS}

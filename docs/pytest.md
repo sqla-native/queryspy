@@ -146,12 +146,13 @@ still reported, so name the kind: `ignore()` without a name covers everything, t
 mistake in that block included. The queries still count towards a budget.
 
 A run of the whole suite that passes says which of them hid nothing, and which
-`allow_n_plus_one=True` did not either:
+`allow_n_plus_one=True` and `threshold=` did not either:
 
 ```text
 queryspy: nothing to hide in this run, so these can go:
   - ignore('lazy_load') at app/audit.py:12 in audit_all()
   - allow_n_plus_one=True on tests/test_admin.py::test_report
+  - threshold=5 on tests/test_admin.py::test_export
 ```
 
 It fails nothing. A block that no test reaches is not listed, nor one that names a kind this
@@ -168,6 +169,7 @@ queryspy_ignore = [
     "lazy_load AuditLog.*",
     "n_plus_one * at app/admin/*",
     "repeated_statement SELECT ... FROM setting* at app/settings.py:load()",
+    "lazy_load User.* at app/users.py:cities() in a loop at app/report.py:rows()",
 ]
 ```
 
