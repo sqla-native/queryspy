@@ -13,6 +13,7 @@ from ._hints import hint_for, hint_for_growth
 from ._kinds import CALL_IN_TRANSACTION
 
 if TYPE_CHECKING:
+    from ._frames import AppFrame
     from ._growth import Growth
     from ._recorder import ExecutedStatement, SlowStatement
 
@@ -49,11 +50,18 @@ def _truncate(sql: str) -> str:
     return sql[: _MAX_SQL - 3] + "..."
 
 
+def _is_there(loop: AppFrame, frame: AppFrame | None) -> bool:
+    """Whether the line that sent the query is the one that the loop comes back to."""
+    return frame is not None and (loop.filename, loop.lineno) == (frame.filename, frame.lineno)
+
+
 def render_finding(finding: Finding) -> str:
     """Render one finding as an indented, multi-line block."""
     lines = [_HEADLINES[finding.kind].format(count=finding.count, label=finding.label)]
     if finding.frame is not None:
         lines.append(f"  triggered from {finding.frame}")
+    if finding.loop is not None and not _is_there(finding.loop, finding.frame):
+        lines.append(f"  in the loop at {finding.loop}")
     lead = "last statement: " if finding.kind == CALL_IN_TRANSACTION else ""
     lines.append(f"  {lead}{_truncate(finding.sql)}")
     lines.append(f"  fix: {hint_for(finding)}")

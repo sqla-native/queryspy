@@ -54,6 +54,7 @@ Returned by every context manager.
 | `count` | `int` | Round trips, or calls, this finding aggregates |
 | `sql` | `str` | The statement template; for a call, the last statement before it |
 | `frame` | `AppFrame \| None` | Where in your code it came from |
+| `loop` | `AppFrame \| None` | [The loop](detectors.md#where-the-loop-is) that repeats it, where it is known |
 | `entity` | `str \| None` | Mapped class, when known |
 | `uselist` | `bool \| None` | Whether the relationship is a collection |
 | `origin` | `str \| None` | Set by the pytest plugin to the test node id |

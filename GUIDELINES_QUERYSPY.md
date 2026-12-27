@@ -152,9 +152,15 @@ why it rotted, and it is the first rule below.
   suite is a `conftest.py`, anything below a `test` or `tests` directory, and the
   test function itself. A helper in any other file counts as the application's.
 
+- **A finding names the function that sends the query and the loop that repeats it**
+  (`loop_of` in `_purpose.py`). In one large project the two were in different functions in 51
+  of 55 places. The loop comes from the way to the statement that `_steps.py` keeps, so it is
+  known under pytest only, and a baseline entry or a finding without one stands for any loop.
+
 - **What a loop is for is read from its source** (`_purpose.py`), and only for a repeat that
   its statements and values do not explain. It may excuse a repeat, or take back the excuse
-  of looking like pages when the loop compares with its own item. It never reports anything
+  of looking like pages when the loop compares with its own item. A `while` that sleeps
+  between its rounds is a worker, not a loop over items. It never reports anything
   by itself. What it does not recognise, a missing file included, changes nothing.
 
 - **What runs before a test is looked at on its own** (`_set_up.py`), only with
@@ -203,8 +209,8 @@ the same call made twice in sequence, in a test or in the code it calls, a loop
 written in a test, requests that a test sends at the same time and tasks that it waits
 for, pages of a
 result, chunks of one long list, one question asked until its answer changes, a
-`refresh()` of what the last flush wrote, and the `SELECT` the ORM runs before a bulk
-write. For `write_loop`: one flush, many rows per
+`while` loop that sleeps between its rounds, a `refresh()` of what the last flush wrote,
+and the `SELECT` the ORM runs before a bulk write. For `write_loop`: one flush, many rows per
 statement, a savepoint per row, a purge repeated until nothing is left, rows that a factory
 writes with nothing of the application on the way. For
 `cartesian_load`: a chain, a scalar next to a collection, `contains_eager()`. For

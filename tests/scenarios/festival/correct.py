@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import pickle
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -387,6 +388,17 @@ def waited_for_by_a_helper(session: Session) -> Any:
         if price == 0:
             break
     return price
+
+
+@silent
+def worker_that_looks_again(session: Session) -> Any:
+    """Each round is work of its own, whatever it asks for."""
+    sold = 0
+    while sold < 3:
+        sold += 1
+        session.scalar(select(Ticket.price).where(Ticket.id == sold))
+        time.sleep(0.001)
+    return sold
 
 
 # ------------------------------------------------------------------------ in asyncio

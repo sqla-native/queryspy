@@ -12,7 +12,7 @@ import json
 from typing import Any
 
 from ._detect import Finding
-from ._frames import relative_to
+from ._frames import AppFrame, relative_to
 from ._hints import hint_for
 
 __all__ = ["to_dict", "to_json", "to_sarif"]
@@ -84,12 +84,18 @@ def to_dict(finding: Finding, *, root: str | None = None) -> dict[str, Any]:
     if finding.origin is not None:
         payload["origin"] = finding.origin
     if finding.frame is not None:
-        payload["location"] = {
-            "file": relative_to(finding.frame.filename, root),
-            "line": finding.frame.lineno,
-            "function": finding.frame.function,
-        }
+        payload["location"] = _location(finding.frame, root)
+    if finding.loop is not None:
+        payload["loop"] = _location(finding.loop, root)
     return payload
+
+
+def _location(frame: AppFrame, root: str | None) -> dict[str, Any]:
+    return {
+        "file": relative_to(frame.filename, root),
+        "line": frame.lineno,
+        "function": frame.function,
+    }
 
 
 def to_json(
@@ -111,15 +117,21 @@ def _sarif_result(finding: Finding, root: str | None) -> dict[str, Any]:
         "message": {"text": _message(finding)},
     }
     if finding.frame is not None:
-        result["locations"] = [
-            {
-                "physicalLocation": {
-                    "artifactLocation": {"uri": relative_to(finding.frame.filename, root)},
-                    "region": {"startLine": finding.frame.lineno},
-                }
-            }
+        result["locations"] = [_sarif_location(finding.frame, root)]
+    if finding.loop is not None:
+        result["relatedLocations"] = [
+            {**_sarif_location(finding.loop, root), "message": {"text": "The loop it runs in"}}
         ]
     return result
+
+
+def _sarif_location(frame: AppFrame, root: str | None) -> dict[str, Any]:
+    return {
+        "physicalLocation": {
+            "artifactLocation": {"uri": relative_to(frame.filename, root)},
+            "region": {"startLine": frame.lineno},
+        }
+    }
 
 
 def _message(finding: Finding) -> str:

@@ -45,8 +45,27 @@ Those 23 are tolerated. Anything new fails the build.
 
 ## What counts as "the same finding"
 
-Identity is `(kind, label, file, function)`. These are deliberately
-**excluded**:
+Identity is `(kind, label, file, function, loop)`: what repeats, the function that sends the
+query, and the function with the loop that repeats it. The last one matters when queries live
+in functions of their own. `user_by_id()` may be in the file because an old import calls it
+for every row, and a **new** loop over it still fails the build:
+
+```json
+{
+  "kind": "repeated_statement",
+  "label": "SELECT ... FROM user WHERE user.id = :id_1",
+  "file": "app/queries.py",
+  "function": "user_by_id",
+  "loop": {"file": "app/importer.py", "function": "import_rows"}
+}
+```
+
+An entry without a `loop` stands for any loop over that query. That is every entry written
+before 0.13, so upgrading fails nothing, and the ones whose loop queryspy
+[cannot see](detectors.md#where-the-loop-is). Run `--queryspy-baseline-update` once, on the
+whole suite, to write the loops down.
+
+These are deliberately **excluded**:
 
 | Excluded | Why |
 | --- | --- |
@@ -74,7 +93,7 @@ When a baselined finding stops occurring, queryspy says so:
 
 ```
 queryspy: 2 baseline entries no longer occur:
-  - lazy_load User.addresses at app/services/users.py:list_users()
+  - lazy_load User.addresses at app/services/users.py:cities() in a loop at app/report.py:rows()
   - column_load User at app/api/profile.py:get_profile()
   run with --queryspy-baseline-prune to remove them
 ```

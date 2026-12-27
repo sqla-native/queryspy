@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import itertools
 import textwrap
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
@@ -199,9 +200,10 @@ LISTS = {
 
 MODULE = """
 import itertools
+from time import sleep
 from types import SimpleNamespace
 
-from sqlalchemy import select, tuple_
+from sqlalchemy import select, tuple_, update
 from tests.conftest import User
 
 QUESTION = select(User.name).where(User.id == 1)
@@ -304,6 +306,67 @@ PAGES = {
     """,
 }
 
+ROUNDS = {
+    "a sleep at the end": """
+        while stop() != "u0":
+            session.scalar(select(User.name).where(User.id == next(this.numbers)))
+            sleep(0.001)
+    """,
+    "a sleep where there is nothing to do": """
+        while True:
+            name = session.scalar(select(User.name).where(User.id == next(this.numbers)))
+            if stop() == "u0":
+                return
+            if name:
+                this.time.sleep(0.001)
+                continue
+    """,
+    "an object that is reloaded": """
+        users = [session.get(User, number) for number in KEYS[:1]] * 9
+        while stop() != "u0":
+            session.refresh(users.pop())
+            sleep(this.pause)
+    """,
+    "a relationship": """
+        while stop() != "u0":
+            session.get(User, next(this.numbers)).addresses
+            sleep(this.pause)
+    """,
+    "a write": """
+        while stop() != "u0":
+            session.execute(update(User).where(User.id == next(this.numbers)).values(name="x"))
+            sleep(this.pause)
+    """,
+}
+
+NO_ROUNDS = {
+    "items, with a pause": """
+        for number in KEYS[:3]:
+            session.scalar(select(User.name).where(User.id == number))
+            sleep(0.001)
+    """,
+    "items in a round": """
+        while stop() != "somebody else":
+            pass
+        while True:
+            for number in KEYS[:3]:
+                session.scalar(select(User.name).where(User.id == number))
+            sleep(0.001)
+            return
+    """,
+    "only lets others run": """
+        while stop() != "u0":
+            session.scalar(select(User.name).where(User.id == next(this.numbers)))
+            sleep(0)
+    """,
+    "sleeps in a function of its own": """
+        while stop() != "u0":
+            session.scalar(select(User.name).where(User.id == next(this.numbers)))
+            def later():
+                sleep(1)
+    """,
+}
+
 Findings = Callable[[str], list[Finding]]
 
 
@@ -325,13 +388,15 @@ def said_about(request: pytest.FixtureRequest, tmp_path: Path, session: Session)
 
     def run(body: str) -> list[Finding]:
         module = _load(tmp_path, body)
-        this = SimpleNamespace(batched=module._chunks)
+        this = SimpleNamespace(
+            batched=module._chunks, numbers=itertools.count(1), pause=0.001, time=time
+        )
 
         def test() -> None:
             with suppress(StopIteration):
                 module.work(session, this)
 
-        with record() as spy:
+        with record(kinds="write_loop") as spy:
             if request.param:
                 spy.steps = TestSteps(test.__code__, lambda filename: False)
             test()
@@ -369,6 +434,16 @@ def test_the_next_few_after_each_item_are_no_pages(said_about: Findings, body: s
 @pytest.mark.parametrize("body", PAGES.values(), ids=PAGES)
 def test_pages_by_a_key_that_is_no_number(said_about: Findings, body: str) -> None:
     assert said_about(body) == []
+
+
+@pytest.mark.parametrize("body", ROUNDS.values(), ids=ROUNDS)
+def test_a_loop_that_sleeps_between_its_rounds(said_about: Findings, body: str) -> None:
+    assert said_about(body) == []
+
+
+@pytest.mark.parametrize("body", NO_ROUNDS.values(), ids=NO_ROUNDS)
+def test_a_pause_is_not_always_a_round(said_about: Findings, body: str) -> None:
+    assert [finding.kind for finding in said_about(body)] == ["repeated_statement"]
 
 
 def test_pages_without_a_source_stay_pages(session: Session) -> None:

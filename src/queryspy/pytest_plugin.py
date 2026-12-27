@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Generator, Iterator
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from functools import cache
 from pathlib import Path, PurePath
 from typing import Any
@@ -33,7 +33,7 @@ from ._detect import DEFAULT_THRESHOLD, Finding
 from ._frames import AppFrame
 from ._ignore_list import Rule, keep_reported, parse_rules
 from ._internals import lost_parts, note_lost
-from ._kinds import KINDS, N_PLUS_ONE_KINDS, SUITE_KINDS, parse_kinds
+from ._kinds import KINDS, N_PLUS_ONE_KINDS, SUITE_KINDS, WRITE_LOOP, parse_kinds
 from ._loads import uses
 from ._recorder import Recorder
 from ._report import render_findings, render_statements
@@ -69,6 +69,8 @@ _WORKER_OUTPUT_KEY = "queryspy_findings"
 """Where an xdist worker hands its findings to the controller, in
 ``config.workeroutput``; xdist ships that dict back when the worker finishes."""
 _N_PLUS_ONE = frozenset(N_PLUS_ONE_KINDS)
+_REPEATS = _N_PLUS_ONE | {WRITE_LOOP}
+"""The kinds that a threshold is for. One of any other is enough."""
 _TEST_FOLDERS = frozenset({"test", "tests"})
 
 
@@ -245,6 +247,8 @@ class _Policy:
     """Whether the whole run is judged on what became of what its queries loaded."""
     exempt: bool
     """Whether a marker lets this test have an N+1 that would fail it otherwise."""
+    raised_for: frozenset[str]
+    """The kinds that a marker lets repeat more often than they may elsewhere."""
     collect: bool
     """Record even when nothing is enforced, because a report or a baseline
     needs the full picture: an entry nobody looked for is not a fixed one."""
@@ -300,6 +304,7 @@ def _resolve_policy(item: pytest.Item) -> _Policy:
         threshold = marker.kwargs.get("threshold", threshold)
         fail_on = _marker_fail_on(marker, fail_on)
         watched |= fail_on - _N_PLUS_ONE
+    raised = threshold > DEFAULT_THRESHOLD
     return _Policy(
         max_queries=max_queries,
         # Rewriting the baseline is a recording run, not an enforcing one.
@@ -310,6 +315,7 @@ def _resolve_policy(item: pytest.Item) -> _Policy:
         watched=watched,
         takes_notes=takes_notes,
         exempt=exempt,
+        raised_for=fail_on & _REPEATS if raised else frozenset(),
         collect=_collects(config),
     )
 
@@ -409,7 +415,15 @@ def _note_what_was_hidden(
     if policy.exempt:
         needed = any(finding.kind in _N_PLUS_ONE for finding in found)
         hiding.append((f"allow_n_plus_one=True on {marked_at(item)}", needed))
-    judged = recorder.judged_ignores(threshold=policy.threshold)
+    if policy.raised_for:
+        # What an ignore covers as well does not need the threshold.
+        usual = _not_ignored(item.config, recorder.findings())
+        needed = any(
+            finding.kind in policy.raised_for and finding.count < policy.threshold
+            for finding in usual
+        )
+        hiding.append((f"threshold={policy.threshold} on {marked_at(item)}", needed))
+    judged = recorder.judged_ignores(threshold=min(policy.threshold, DEFAULT_THRESHOLD))
     hiding.extend((says(block, root), of_use) for block, of_use in judged.items())
 
 
@@ -470,12 +484,16 @@ def _handle_baseline(
     known = config.stash[_BASELINE]
     gone = stale_entries(known, findings, root=root)
     if config.getoption("--queryspy-baseline-update"):
-        # Only a run that reached everything can tell that something is gone.
-        keep = () if judged else gone
+        keep: set[BaselineEntry] = set()
+        if not judged:
+            # Only a run that reached everything can tell that something is gone, or by
+            # which loops an entry that names none is reached.
+            findings, _known = split_baseline(findings, known, root=root)
+            keep = known
         count = save_baseline(path, findings, version=__version__, root=root, keep=keep)
         _note(reporter, f"queryspy: wrote {_entries(count)} to {path}")
-        if keep:
-            _note(reporter, f"  kept {len(keep)} not seen in this run, which {_why(whole)}")
+        if gone and not judged:
+            _note(reporter, f"  kept {len(gone)} not seen in this run, which {_why(whole)}")
         for line in moved(known, load_baseline(path)):
             _note(reporter, f"  {line}")
         return
@@ -695,29 +713,35 @@ def pytest_testnodedown(node: Any, error: object) -> None:
 
 def _encode(finding: Finding) -> dict[str, Any]:
     """A finding as the plain types execnet can carry between processes."""
-    frame = finding.frame
     return {
         "kind": finding.kind,
         "label": finding.label,
         "count": finding.count,
         "sql": finding.sql,
-        "frame": None
-        if frame is None
-        else {"filename": frame.filename, "lineno": frame.lineno, "function": frame.function},
+        "frame": _encode_place(finding.frame),
+        "loop": _encode_place(finding.loop),
         "entity": finding.entity,
         "uselist": finding.uselist,
         "origin": finding.origin,
     }
 
 
+def _encode_place(frame: AppFrame | None) -> dict[str, Any] | None:
+    return None if frame is None else asdict(frame)
+
+
+def _decode_place(item: dict[str, Any] | None) -> AppFrame | None:
+    return None if item is None else AppFrame(**item)
+
+
 def _decode(item: dict[str, Any]) -> Finding:
-    frame = item["frame"]
     return Finding(
         kind=item["kind"],
         label=item["label"],
         count=item["count"],
         sql=item["sql"],
-        frame=None if frame is None else AppFrame(**frame),
+        frame=_decode_place(item["frame"]),
+        loop=_decode_place(item["loop"]),
         entity=item["entity"],
         uselist=item["uselist"],
         origin=item["origin"],

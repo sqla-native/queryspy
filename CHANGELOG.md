@@ -6,6 +6,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A finding names the loop.** Where queries live in functions of their own, the function that
+  sends the query has nothing to fix. Under pytest the report now also says
+  `in the loop at app/reports.py:34 in monthly_report()`. `Finding.loop` has it, and so do the
+  JSON and SARIF reports.
+- A run of the whole suite also names the markers whose `threshold=` hides nothing, next to the
+  `allow_n_plus_one=True` that nothing needs.
+- A line of `queryspy_ignore` can end with the loop, as a baseline entry is printed.
+
+### Changed
+
+- **A new loop over a query that is already in the baseline is a new finding.** The entry was
+  only known by the function that sends the query, so any other loop over it passed
+  `--queryspy-strict`. A baseline entry now has a `loop`. Entries without one stand for any
+  loop, so upgrading fails nothing; run `--queryspy-baseline-update` once, on the whole suite,
+  to write the loops down. If you merge baseline files with a script of your own, make `loop` a
+  part of what it compares.
+- Two loops over one query in the same test are two findings. Before, only the larger was
+  reported.
+
+### Fixed
+
+- A `while` loop that sleeps between its rounds, such as a worker that looks for new messages,
+  is no longer reported as an N+1.
+
 ## [0.12.1] - 2026-12-27
 
 ### Fixed
