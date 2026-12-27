@@ -49,6 +49,10 @@ complexipy src/queryspy --max-complexity-allowed 15
 
 Hermetic: SQLite in-memory, no Docker, no network. A fork clones and gets green.
 
+`tests/test_baseline_properties.py` holds what must be true of every baseline, and Hypothesis
+makes up the statements. CI tries the same ones on each run; a local run tries new ones, and
+prints the smallest statement that breaks a promise. Add that one as an example of its own.
+
 Coverage is 100% **including branches** and is not negotiable. Do not lower
 `fail_under`, do not reach for `# pragma: no cover`, and do not weaken a gate to
 fit a change — restructure the code so the branch does not exist. There are two
