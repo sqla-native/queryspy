@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -54,7 +55,9 @@ __all__ = [
     "BaselineEntry",
     "canonical_label",
     "entry_for",
+    "identity_label",
     "load",
+    "moved",
     "prune",
     "save",
     "split",
@@ -126,7 +129,7 @@ def statement_shape(sql: str) -> str:
     return _SCHEMA_ON_TABLE.sub(r"\1\2", _SCHEMA_ON_COLUMN.sub("", shape))
 
 
-def _identity_label(kind: str, label: str) -> str:
+def identity_label(kind: str, label: str) -> str:
     """The label a baseline compares. Only a statement is reshaped: a lazy or
     column load is named by its model or relationship path, not by SQL."""
     label = canonical_label(label)
@@ -160,7 +163,7 @@ def entry_for(finding: Finding, *, root: str | None = None) -> BaselineEntry:
     frame = finding.frame
     return BaselineEntry(
         kind=finding.kind,
-        label=_identity_label(finding.kind, finding.label),
+        label=identity_label(finding.kind, finding.label),
         file=None if frame is None else relative_to(frame.filename, root),
         function=None if frame is None else frame.function,
     )
@@ -183,16 +186,24 @@ def _entry_from(item: dict[str, Any]) -> BaselineEntry:
     """The identity of one entry as the file holds it."""
     return BaselineEntry(
         kind=item["kind"],
-        label=_identity_label(item["kind"], item["label"]),
+        label=identity_label(item["kind"], item["label"]),
         file=item.get("file"),
         function=item.get("function"),
     )
 
 
-def save(path: Path, findings: list[Finding], *, version: str, root: str | None = None) -> int:
-    """Write a baseline from these findings. Returns how many were recorded."""
+def save(
+    path: Path,
+    findings: list[Finding],
+    *,
+    version: str,
+    root: str | None = None,
+    keep: Iterable[BaselineEntry] = (),
+) -> int:
+    """Write a baseline from these findings, and from the entries to ``keep``. Returns
+    how many were recorded."""
     entries = sorted(
-        {entry_for(finding, root=root) for finding in findings},
+        {entry_for(finding, root=root) for finding in findings}.union(keep),
         key=lambda e: (e.kind, e.label, e.file or "", e.function or ""),
     )
     document = {
@@ -207,6 +218,17 @@ def save(path: Path, findings: list[Finding], *, version: str, root: str | None 
 
 def _write(path: Path, document: dict[str, Any]) -> None:
     path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+
+def moved(before: set[BaselineEntry], after: set[BaselineEntry]) -> list[str]:
+    """How a baseline changed, one line for each kind that did."""
+    lines = []
+    for kind in sorted({entry.kind for entry in before ^ after}):
+        added = sum(entry.kind == kind for entry in after - before)
+        removed = sum(entry.kind == kind for entry in before - after)
+        total = sum(entry.kind == kind for entry in after)
+        lines.append(f"{kind}: {added} added, {removed} removed, {total} now")
+    return lines
 
 
 def prune(path: Path, gone: list[BaselineEntry]) -> None:

@@ -67,6 +67,7 @@ from ._kinds import (
     WRITE_LOOP,
 )
 from ._reads import Load
+from ._shapes import snapshot_line
 from ._sql import render
 from ._transactions import OpenTransactions
 from ._windows import Ignore, close_window, ignores, nobody, open_window, windows
@@ -288,6 +289,22 @@ class Recorder:
             *detect_unused(self.loads),
             *detect_calls(self.call_records),
         ]
+
+    def snapshot(self) -> list[str]:
+        """Which statements ran, in order, for a test to compare::
+
+            assert spy.snapshot() == [
+                "SELECT ... FROM user WHERE user.team_id = ?",
+                "SELECT ... FROM address WHERE address.user_id IN (?)",
+            ]
+
+        One line for each statement that ``query_count`` counts, without values and
+        without the selected columns, so that a line is the same on every database that
+        gets the same query. Needs ``keep_statements``.
+        """
+        if self.cursor_count != len(self.statements):
+            raise ValueError("snapshot() needs record(keep_statements=True)")
+        return [snapshot_line(statement.sql) for statement in self.statements]
 
     def judged_ignores(self, *, threshold: int = DEFAULT_THRESHOLD) -> dict[Ignore, bool]:
         """Whether each ``ignore()`` that was entered hid something. One that names a

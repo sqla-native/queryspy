@@ -63,6 +63,7 @@ class QuerySpyMiddleware(MiddlewareCore):
         panel: bool = False,
         panel_path: str = "/__queryspy__",
         history: int = 50,
+        ignore: str | Iterable[str] = (),
     ) -> None:
         super().__init__(
             threshold=threshold,
@@ -78,6 +79,7 @@ class QuerySpyMiddleware(MiddlewareCore):
             panel=panel,
             panel_path=panel_path,
             history=history,
+            ignore=ignore,
         )
         self.app = app
 

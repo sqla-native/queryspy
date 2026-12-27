@@ -12,31 +12,14 @@ nothing to load for: one that runs twice where there was none is.
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from ._detect import normalize_literals
 from ._recorder import ExecutedStatement
+from ._shapes import shape_of
 
-__all__ = ["Growth", "grown", "shape_of"]
-
-# A bound parameter in the style of any driver, with the type some of them add:
-# ``?``, ``%s``, ``%(id_1)s``, ``:id_1``, ``$1::INTEGER``, ``@id_1``.
-_BOUND = re.compile(
-    r"(?:\?|%s|%\(\w+\)s|(?<![:\w]):\w+|\$\d+|(?<!@)@\w+)"
-    r"(?:::\w+(?: WITH(?:OUT)? TIME ZONE)?(?:\(\?(?:, \?)?\))?(?:\[\])?)?"
-)
-_LIST = re.compile(r"\?(?:\s*,\s*\?)+")
-_ROWS = re.compile(r"\(\?\)(?:\s*,\s*\(\?\))+")
-
-
-def shape_of(sql: str) -> str:
-    """``sql`` without its values, nor how many there are: a list of ten keys and one
-    of a thousand is the same query, and so is an ``INSERT`` of ten rows."""
-    bound = _BOUND.sub("?", normalize_literals(sql))
-    return _ROWS.sub("(?)", _LIST.sub("?", bound))
+__all__ = ["Growth", "grown"]
 
 
 @dataclass(frozen=True)

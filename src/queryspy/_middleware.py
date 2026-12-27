@@ -13,13 +13,15 @@ miss the other.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from collections import deque
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 
 from . import __version__
-from ._detect import DEFAULT_THRESHOLD
+from ._detect import DEFAULT_THRESHOLD, Finding
+from ._ignore_list import keep_reported, parse_rules
 from ._kinds import requested_kinds
 from ._panel import render_panel
 from ._recorder import Recorder
@@ -51,6 +53,7 @@ class MiddlewareCore:
         panel: bool = False,
         panel_path: str = "/__queryspy__",
         history: int = 50,
+        ignore: str | Iterable[str] = (),
     ) -> None:
         self.threshold = threshold
         self.budget = budget
@@ -61,6 +64,8 @@ class MiddlewareCore:
             write_loops=write_loops,
             cartesian_loads=cartesian_loads,
         )
+        self.ignore = parse_rules(ignore)
+        self.root = os.getcwd()
         self.add_headers = add_headers
         self.logger = logger or _LOGGER
         self.on_report = on_report
@@ -80,12 +85,18 @@ class MiddlewareCore:
     def panel_payload(self) -> bytes:
         return render_panel(list(self.history), version=__version__).encode()
 
+    def findings(self, recorder: Recorder) -> list[Finding]:
+        """What is wrong with one request, without what the application ignores."""
+        found = recorder.findings(threshold=self.threshold)
+        kept, _of_use = keep_reported(found, self.ignore, root=self.root)
+        return kept
+
     def build(self, method: str, path: str, recorder: Recorder, started: float) -> RequestReport:
         return RequestReport(
             method=method,
             path=path,
             query_count=recorder.query_count,
-            findings=recorder.findings(threshold=self.threshold),
+            findings=self.findings(recorder),
             duration_ms=(time.perf_counter() - started) * 1000,
             db_duration_ms=recorder.db_duration_ms,
             slowest=recorder.slowest,
@@ -99,7 +110,7 @@ class MiddlewareCore:
         request is genuinely finished and is always the final figure.
         """
         headers = [("x-queryspy-queries", str(recorder.query_count))]
-        findings = recorder.findings(threshold=self.threshold)
+        findings = self.findings(recorder)
         if findings:
             headers.append(("x-queryspy-findings", str(len(findings))))
         return headers

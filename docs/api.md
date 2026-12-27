@@ -42,6 +42,7 @@ Returned by every context manager.
 | `write_records` | `list[QueryRecord]` | Single-row writes, with `write_loops=True` |
 | `cartesian_records` | `list[CartesianRecord]` | Queries that joined two collections: `label`, `sql`, `frame` |
 | `event_records` | `list[EventRecord]` | Blocking queries and missing indexes: `kind`, `label`, `sql`, `frame` |
+| `snapshot()` | `list[str]` | [Which statements ran](pytest.md#which-statements-ran), without values; needs `keep_statements=True` |
 | `findings(threshold=2)` | `list[Finding]` | Problems, worst first |
 
 ## Finding

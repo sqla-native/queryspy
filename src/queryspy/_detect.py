@@ -148,6 +148,13 @@ def _build(kind: str, label: str, group: list[QueryRecord]) -> Finding:
     )
 
 
+_Place = tuple[str, str] | None
+
+
+def _place(frame: AppFrame | None) -> _Place:
+    return None if frame is None else (frame.filename, frame.function)
+
+
 AskedFor = Callable[[Any], bool]
 """Whether a step is one the test comes back to by a loop of its own."""
 
@@ -161,9 +168,9 @@ class _Repeats:
     """One search for what repeats among ``records``, from the most precise kind to
     the least. A record that one kind explains is claimed, and no later kind looks at it.
 
-    With ``by_step`` a group is counted within each step of the test, and one that
-    repeats in several steps is still one finding, described by the step where it repeats
-    most. Two groups that repeat are not reported: one from a step the test has
+    With ``by_step`` a group is counted within each step of the test. What repeats in
+    several steps is still one finding for each place in the code, described by the step
+    where it repeats most. Two groups that repeat are not reported: one from a step the test has
     ``asked_for`` in a loop, and one that is deliberate.
     """
 
@@ -194,7 +201,13 @@ class _Repeats:
             repeated = [group for group in groups if group not in excused]
             if not repeated:
                 continue
-            findings.append(_build(kind, label, self._at(max(repeated, key=len))))
+            places: dict[_Place, list[list[int]]] = defaultdict(list)
+            for group in repeated:
+                for place, indices in self._by_place(group).items():
+                    places[place].append(indices)
+            findings += [
+                _build(kind, label, self._at(max(groups, key=len))) for groups in places.values()
+            ]
             self.claimed.update(*repeated)
             for group in repeated:
                 self.of_use.update(
@@ -204,6 +217,22 @@ class _Repeats:
                     if kind in block.kinds
                 )
         return findings
+
+    def _by_place(self, group: list[int]) -> dict[_Place, list[int]]:
+        """The places of a group that repeat enough to be one each. Fixing one, or putting
+        up with it, does nothing about another. The rest goes with the largest."""
+        places: dict[_Place, list[int]] = defaultdict(list)
+        for index in group:
+            places[_place(self.records[index].frame)].append(index)
+        largest = max(places, key=lambda place: len(places[place]))
+        enough = {
+            place: indices for place, indices in places.items() if len(indices) >= self.threshold
+        }
+        found = enough or {largest: []}
+        found[largest] = found[largest] + [
+            index for index in group if _place(self.records[index].frame) not in enough
+        ]
+        return found
 
     def _group(
         self, kind: str, key: Callable[[QueryRecord], str | None]
@@ -364,11 +393,9 @@ def unused(use: Use) -> Finding:
 
 def _by_place(kind: str, records: Iterable[Placed]) -> list[Finding]:
     """Findings of a kind that is a problem the first time it happens."""
-    grouped: dict[tuple[str, str | None, str | None], list[Placed]] = defaultdict(list)
+    grouped: dict[tuple[str, _Place], list[Placed]] = defaultdict(list)
     for record in records:
-        frame = record.frame
-        file, function = (None, None) if frame is None else (frame.filename, frame.function)
-        grouped[record.label, file, function].append(record)
+        grouped[record.label, _place(record.frame)].append(record)
     findings = [
         Finding(
             kind=kind,

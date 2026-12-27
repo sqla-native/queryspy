@@ -251,39 +251,33 @@ exception is never masked.
 | `queryspy_fail_on = n_plus_one` | The ini equivalent of `--queryspy-strict` |
 | `queryspy_fail_on = lazy_load,column_load` | Fail only on the listed finding kinds |
 | `queryspy_fail_on = n_plus_one,write_loop,missing_index` | Also fail on kinds that are off by default |
+| `queryspy_ignore = lazy_load User.*` | Leave these findings out everywhere, one on each line |
 | `queryspy_test_loops = true` | Also report a repeat whose loop is in the tests |
 | `queryspy_fixtures = true` | Also check what fixtures and `setUp()` do |
 | `queryspy_capture_stacks = false` | Skip source attribution |
 | `queryspy_orm_only = true` | Report only ORM loops, as before 0.7 |
 | `queryspy` fixture | A live recorder, for tests that want to inspect queries themselves |
 
-## Why not nplusone?
+## Coming from nplusone?
 
-[`nplusone`](https://github.com/jmcarp/nplusone) is still the answer everyone
-gives, and it last shipped to PyPI in **May 2018**. It predates SQLAlchemy 2.0,
-has no async support, and works by monkeypatching ORM internals — which is why
-it stopped working rather than being ported.
+The two checks you know are here, for SQLAlchemy 2.0 and for async code:
 
-SQLAlchemy 2.0 added `do_orm_execute` and an `ORMExecuteState` that exposes
-lazy-load attribution as public API. `queryspy` is built on that. Two checks need
-more, because SQLAlchemy has no event for reading an attribute: while
-`unused_eager_load` or `unused_column` is on, and only then, queryspy
-[replaces two parts of SQLAlchemy](https://sqla-native.github.io/queryspy/design/#the-one-patch)
-and puts them back afterwards.
+| In nplusone | In queryspy |
+|---|---|
+| Lazy loads in a loop | `lazy_load`, on by default |
+| Unused eager loads | `unused_eager_load`, off by default and judged over the whole test suite |
+| `NPLUSONE_RAISE` in the tests | `pytest --queryspy-strict` |
+| `NPlusOneMiddleware`, `NPlusOne(app)` | `QuerySpyMiddleware` from `queryspy.wsgi` or `queryspy.asgi` |
+| `with Profiler():` | `with no_n_plus_one():` |
+| `with signals.ignore(signals.lazy_load):` | `with queryspy.ignore("lazy_load"):` |
+| `NPLUSONE_WHITELIST` | `queryspy_ignore`, with lines such as `lazy_load User.*` |
 
-That API also makes correctness possible in a way it wasn't before. Measured on
-SQLAlchemy 2.0.51:
+New to you: repeated statements that are no lazy load, a `fix:` line with the code to paste,
+[baselines](https://sqla-native.github.io/queryspy/baseline/) for a suite that already has
+findings, query budgets, and
+[more checks](https://sqla-native.github.io/queryspy/detectors/#turning-the-others-on) to turn on.
 
-| | `is_relationship_load` | `lazy_loaded_from` |
-|---|---|---|
-| true lazy load | True | **set** |
-| `selectinload` | True | **None** |
-| `subqueryload` | True | **None** |
-
-A detector keyed on `is_relationship_load` would flag `selectinload` — the
-*fix* — as the bug. `queryspy` keys on `lazy_loaded_from`, and the
-false-positive suite is a release gate held to the same standard as the
-detection suite.
+Not here: Django and Peewee. Older SQLAlchemy than 2.0 is not supported either.
 
 ## What it does not do
 

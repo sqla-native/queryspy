@@ -748,3 +748,44 @@ def test_pages_written_as_text(engine: Engine) -> None:
             for number in (1, 2, 3):
                 connection.execute(lookup, {"id": number}).all()
         assert [kind for kind, _, _ in _found(recorder)] == ["repeated_statement"]
+
+
+# --------------------------------------------------------------------- the same lines everywhere
+
+LINES = [
+    "SELECT ... FROM queryspy_user WHERE queryspy_user.name = ? ORDER BY queryspy_user.id",
+    "SELECT ... FROM queryspy_address WHERE queryspy_address.user_id IN (?)",
+    "SELECT ... FROM queryspy_user WHERE queryspy_user.id > ? LIMIT ?",
+    "UPDATE queryspy_user SET name=? WHERE queryspy_user.id = ?",
+    "SAVEPOINT",
+    "DELETE FROM queryspy_address WHERE queryspy_address.user_id IN (?)",
+    "RELEASE SAVEPOINT",
+]
+
+
+def _a_bit_of_everything(session: Session) -> None:
+    query = select(User).where(User.name == "u1").order_by(User.id)
+    session.scalars(query.options(selectinload(User.addresses))).all()
+    session.scalars(select(User).where(User.id > 0).limit(2)).all()
+    options = {"synchronize_session": False}
+    session.execute(update(User).where(User.id == 1).values(name="x"), execution_options=options)
+    with session.begin_nested():
+        rows = delete(Address).where(Address.user_id.in_([1, 2, 3]))
+        session.execute(rows, execution_options=options)
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_is_the_same_on_every_driver(
+    backend: tuple[str, str, str], engine: Engine
+) -> None:
+    with record(keep_statements=True) as spy, Session(engine) as session:
+        _a_bit_of_everything(session)
+    assert spy.snapshot() == LINES
+    async_engine = create_async_engine(_url(backend[2]))
+    try:
+        async with AsyncSession(async_engine) as asynchronous:
+            with record(keep_statements=True) as spy:
+                await asynchronous.run_sync(_a_bit_of_everything)
+    finally:
+        await async_engine.dispose()
+    assert spy.snapshot() == LINES

@@ -81,13 +81,22 @@ def of_no_use(judged: Iterable[tuple[str, bool]]) -> list[str]:
     return sorted(what for what, was_of_use in use.items() if not was_of_use)
 
 
+def _asks_for_less(config: pytest.Config) -> bool:
+    """``--lf`` leaves out whole files without a word to the plugins, and so does an
+    ``--ignore``. One in ``addopts`` is how a project says what its suite is."""
+    given = config.invocation_params.args
+    return bool(config.getoption("lf", False)) or any(
+        str(argument).startswith("--ignore") for argument in given
+    )
+
+
 def is_whole_suite(config: pytest.Config, *, deselected: bool) -> bool:
     """Whether this run was asked for every test there is.
 
     A path on the command line that leaves out some of ``testpaths``, or that is
     not a directory, asks for less.
     """
-    if deselected:
+    if deselected or _asks_for_less(config):
         return False
     asked = [Path(config.invocation_params.dir, argument).resolve() for argument in config.args]
     everything = [Path(config.rootpath, path).resolve() for path in config.getini("testpaths")]

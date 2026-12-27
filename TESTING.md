@@ -300,6 +300,19 @@ statement.
 `tests/test_internals.py` cannot run on mutated code, since it looks for functions that
 mutmut has replaced. Take it out of the copy, and check `_may_be_pages` by hand with it.
 
+### The audit of the ignore list, the snapshots and the partial runs (2026-12-26)
+
+Scoped to `_ignore_list`, `_shapes`, `_suite`, and what changed in `_detect`, `_baseline` and
+`_middleware`. Two mutations proved that something was unchecked, and are now pinned:
+
+| Mutation | What it proved was unchecked |
+| --- | --- |
+| the ignore list left out of the response headers | The number of findings in a header, next to a report without them. |
+| no default for `--lf` | A run without the plugin of pytest that adds it, which would crash. |
+
+What runs in a pytest of its own is out of reach for mutmut: apply those by hand. Add one
+change that does nothing to every such list. If it is reported as killed, no test ran.
+
 ## Benchmarks
 
 ```bash
