@@ -15,7 +15,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import text
 
-from queryspy import AppFrame, QueryRecord, detect, record
+from queryspy import AppFrame, Finding, QueryRecord, detect
 from queryspy._steps import Step
 
 from .test_plugin import BOILERPLATE, make_shop
@@ -593,30 +593,56 @@ def test_writes_in_two_places_are_not_a_loop(project: pytest.Pytester) -> None:
     assert (counts["passed"], counts["failed"]) == (1, 1)
 
 
-def test_the_place_that_repeats_most_is_the_one_reported() -> None:
-    """Whichever of them ran last."""
-    with record() as spy:
-        pass
-    places = ["often"] * 3 + ["seldom"] * 2
-    spy.orm_records.extend(
-        QueryRecord(
-            statement=text("SELECT id FROM user"),
-            is_lazy_load=False,
-            is_column_load=False,
-            entity=None,
-            path=None,
-            uselist=None,
-            frame=AppFrame("app.py", 1, place),
-            step=Step(1, len(place), ()),
-        )
+@pytest.mark.parametrize("by_step", [False, True])
+@pytest.mark.parametrize(
+    ("ran", "found"),
+    [
+        # Each place that repeats enough, and most of all first.
+        ("aaabb", [("a", 3), ("b", 2)]),
+        ("bbaaa", [("a", 3), ("b", 2)]),
+        ("ababa", [("a", 3), ("b", 2)]),
+        # What is left over goes with the largest.
+        ("caab", [("a", 4)]),
+        ("aabbbc", [("b", 4), ("a", 2)]),
+        # No place does by itself, and together they do.
+        ("ab", [("a", 2)]),
+        ("-ab", [("a", 3)]),
+        ("--a", [("a", 3)]),
+        ("a", []),
+    ],
+)
+def test_every_place_that_repeats_is_reported(
+    ran: str, found: list[tuple[str | None, int]], by_step: bool
+) -> None:
+    records = [_ran_at(place, Step(1, 1, ())) for place in ran]
+    assert _places(detect(records, by_step=by_step)) == found
+
+
+def test_a_place_that_repeats_in_two_steps_is_reported_once() -> None:
+    """With what happened in the larger of them."""
+    records = [
+        _ran_at(place, Step(1, step, ()))
+        for step, places in enumerate(["aa", "bbaaa", "aa", "c", "bb"])
         for place in places
+    ]
+    assert _places(detect(records, by_step=True)) == [("a", 3), ("b", 2)]
+
+
+def _ran_at(place: str, step: Step) -> QueryRecord:
+    return QueryRecord(
+        statement=text("SELECT id FROM user"),
+        is_lazy_load=False,
+        is_column_load=False,
+        entity=None,
+        path=None,
+        uselist=None,
+        frame=None if place == "-" else AppFrame("app.py", 1, place),
+        step=step,
     )
-    (everything,) = detect(spy.orm_records)
-    assert everything.count == 5
-    (finding,) = detect(spy.orm_records, by_step=True)
-    assert finding.count == 3
-    assert finding.frame is not None
-    assert finding.frame.function == "often"
+
+
+def _places(findings: list[Finding]) -> list[tuple[str | None, int]]:
+    return [(f.frame.function if f.frame else None, f.count) for f in findings]
 
 
 def test_a_loop_inside_the_application_is_one_place(project: pytest.Pytester) -> None:

@@ -23,7 +23,7 @@ import pytest
 import sqlalchemy
 
 from . import __version__
-from ._baseline import BaselineEntry
+from ._baseline import BaselineEntry, moved
 from ._baseline import load as load_baseline
 from ._baseline import prune as prune_baseline
 from ._baseline import save as save_baseline
@@ -31,6 +31,7 @@ from ._baseline import split as split_baseline
 from ._baseline import stale as stale_entries
 from ._detect import DEFAULT_THRESHOLD, Finding
 from ._frames import AppFrame
+from ._ignore_list import Rule, keep_reported, parse_rules
 from ._internals import lost_parts, note_lost
 from ._kinds import KINDS, N_PLUS_ONE_KINDS, SUITE_KINDS, parse_kinds
 from ._loads import uses
@@ -50,6 +51,7 @@ _MARKER = "queryspy"
 _FINDINGS: pytest.StashKey[list[Finding]] = pytest.StashKey()
 _BASELINE: pytest.StashKey[set[BaselineEntry]] = pytest.StashKey()
 _FAIL_ON: pytest.StashKey[frozenset[str]] = pytest.StashKey()
+_RULES: pytest.StashKey[tuple[Rule, ...]] = pytest.StashKey()
 _LOST_WORKERS: pytest.StashKey[list[str]] = pytest.StashKey()
 _NOTES: pytest.StashKey[list[Note]] = pytest.StashKey()
 _SET_UPS: pytest.StashKey[SetUps] = pytest.StashKey()
@@ -89,6 +91,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
             "or a comma-separated list of kinds: " + ", ".join(KINDS) + "."
         ),
         default="none",
+    )
+    parser.addini(
+        "queryspy_ignore",
+        type="linelist",
+        help=(
+            "What to leave out of the findings everywhere, one on each line: a kind and a "
+            "label, and a place if need be, such as 'lazy_load User.* at app/admin/*'."
+        ),
+        default=[],
     )
     parser.addini(
         "queryspy_orm_only",
@@ -153,7 +164,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help=(
             "Remove baseline entries that no longer occur, and never add one. "
-            "The gate still applies. Use it on a run of the whole suite."
+            "The gate still applies. Needs a run of the whole suite."
         ),
     )
 
@@ -168,6 +179,10 @@ def pytest_configure(config: pytest.Config) -> None:
         config.stash[_FAIL_ON] = parse_kinds(config.getini("queryspy_fail_on"))
     except ValueError as error:
         raise pytest.UsageError(f"queryspy_fail_on: {error}") from None
+    try:
+        config.stash[_RULES] = parse_rules(config.getini("queryspy_ignore"))
+    except ValueError as error:
+        raise pytest.UsageError(f"queryspy_ignore: {error}") from None
     config.stash[_IS_TEST_FILE] = _test_files(config)
     path = _baseline_path(config)
     _check_prune(config, path)
@@ -301,6 +316,7 @@ def _resolve_policy(item: pytest.Item) -> _Policy:
 def _enforce(
     recorder: Recorder,
     policy: _Policy,
+    found: list[Finding],
     baseline: set[BaselineEntry] | None,
     root: str,
 ) -> None:
@@ -311,11 +327,7 @@ def _enforce(
         )
     if not policy.fail_on:
         return
-    findings = [
-        finding
-        for finding in recorder.findings(threshold=policy.threshold)
-        if finding.kind in policy.fail_on
-    ]
+    findings = [finding for finding in found if finding.kind in policy.fail_on]
     if baseline is not None:
         findings, _known = split_baseline(findings, baseline, root=root)
     if findings:
@@ -375,14 +387,17 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
         result = yield
 
     root = str(item.config.rootpath)
-    found = recorder.findings(threshold=policy.threshold)
+    found = _not_ignored(item.config, recorder.findings(threshold=policy.threshold))
     if policy.takes_notes:
-        found = [finding for finding in found if finding.kind not in SUITE_KINDS]
         _notes(item.config).extend(notes_from(uses(recorder.loads), item.nodeid))
     if policy.collect:
-        _collected(item.config).extend(replace(finding, origin=item.nodeid) for finding in found)
+        _collected(item.config).extend(
+            replace(finding, origin=item.nodeid)
+            for finding in found
+            if not (policy.takes_notes and finding.kind in SUITE_KINDS)
+        )
     _note_what_was_hidden(item, recorder, policy, found, root)
-    _enforce(recorder, policy, item.config.stash.get(_BASELINE, None), root)
+    _enforce(recorder, policy, found, item.config.stash.get(_BASELINE, None), root)
     return result
 
 
@@ -395,6 +410,17 @@ def _note_what_was_hidden(
         hiding.append((f"allow_n_plus_one=True on {marked_at(item)}", needed))
     judged = recorder.judged_ignores(threshold=policy.threshold)
     hiding.extend((says(block, root), of_use) for block, of_use in judged.items())
+
+
+def _not_ignored(config: pytest.Config, findings: list[Finding]) -> list[Finding]:
+    """Without what the project ignores everywhere, which is then known to be of use."""
+    kept, of_use = keep_reported(findings, config.stash[_RULES], root=str(config.rootpath))
+    _hiding(config).extend((_as_an_option(rule), True) for rule in of_use)
+    return kept
+
+
+def _as_an_option(rule: Rule) -> str:
+    return f"queryspy_ignore: {rule.text}"
 
 
 def _hiding(config: pytest.Config) -> list[tuple[str, bool]]:
@@ -432,31 +458,50 @@ def _write_report(session: pytest.Session, findings: list[Finding], root: str) -
 
 
 def _handle_baseline(
-    session: pytest.Session, findings: list[Finding], root: str, exitstatus: int, *, judged: bool
+    session: pytest.Session, findings: list[Finding], root: str, *, whole: bool, judged: bool
 ) -> None:
-    path = _baseline_path(session.config)
+    config = session.config
+    path = _baseline_path(config)
     if path is None:
         return
-    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
-
-    if session.config.getoption("--queryspy-baseline-update"):
-        count = save_baseline(path, findings, version=__version__, root=root)
-        _note(reporter, f"queryspy: wrote {_entries(count)} to {path}")
-        return
-
-    known = session.config.stash[_BASELINE]
-    if not judged:
-        known = {entry for entry in known if entry.kind not in SUITE_KINDS}
+    reporter = config.pluginmanager.get_plugin("terminalreporter")
+    known = config.stash[_BASELINE]
     gone = stale_entries(known, findings, root=root)
+    if config.getoption("--queryspy-baseline-update"):
+        # Only a run that reached everything can tell that something is gone.
+        keep = () if judged else gone
+        count = save_baseline(path, findings, version=__version__, root=root, keep=keep)
+        _note(reporter, f"queryspy: wrote {_entries(count)} to {path}")
+        if keep:
+            _note(reporter, f"  kept {len(keep)} not seen in this run, which {_why(whole)}")
+        for line in moved(known, load_baseline(path)):
+            _note(reporter, f"  {line}")
+        return
+    if not whole:
+        if config.getoption("--queryspy-baseline-prune"):
+            _note(reporter, f"queryspy: {path} left unchanged by a run that {_why(whole)}")
+        return
+    if not judged:
+        gone = [entry for entry in gone if entry.kind not in SUITE_KINDS]
+    _report_gone(config, reporter, path, gone, passed=judged)
+
+
+def _why(whole: bool) -> str:
+    return "did not pass" if whole else "left out a part of the suite"
+
+
+def _report_gone(
+    config: pytest.Config, reporter: Any, path: Path, gone: list[BaselineEntry], *, passed: bool
+) -> None:
     if not gone:
         return
     verb = "occurs" if len(gone) == 1 else "occur"
     _note(reporter, f"queryspy: {_entries(len(gone))} no longer {verb}:")
     for entry in gone:
         _note(reporter, f"  - {entry}")
-    if not session.config.getoption("--queryspy-baseline-prune"):
+    if not config.getoption("--queryspy-baseline-prune"):
         _note(reporter, "  run with --queryspy-baseline-prune to remove them")
-    elif exitstatus != pytest.ExitCode.OK:
+    elif not passed:
         # A test that stopped early never reached the queries after that point.
         _note(reporter, f"  {path} left unchanged because the run did not pass")
     else:
@@ -498,11 +543,10 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     root = str(config.rootpath)
     reporter = config.pluginmanager.get_plugin("terminalreporter")
     incomplete = _say_what_is_missing(config, reporter)
-    judged = (
-        not incomplete
-        and exitstatus == pytest.ExitCode.OK
-        and is_whole_suite(config, deselected=config.stash.get(_DESELECTED, False))
+    whole = not incomplete and is_whole_suite(
+        config, deselected=config.stash.get(_DESELECTED, False)
     )
+    judged = whole and exitstatus == pytest.ExitCode.OK
     _report_set_ups(session, findings, reporter, root)
     if judged:
         _judge(session, findings, reporter, root)
@@ -512,7 +556,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         if _baseline_path(config) is not None:
             _note(reporter, "queryspy: baseline left unchanged because the run is incomplete")
         return
-    _handle_baseline(session, findings, root, exitstatus, judged=judged)
+    _handle_baseline(session, findings, root, whole=whole, judged=judged)
 
 
 def _say_what_is_missing(config: pytest.Config, reporter: Any) -> bool:
@@ -548,6 +592,7 @@ def _report_set_ups(
     found = _from_set_ups(session.config)
     if not found:
         return
+    found = _not_ignored(session.config, found)
     findings.extend(found)
     fail_on = _session_fail_on(session.config)
     _fail_the_run(
@@ -561,7 +606,7 @@ def _report_set_ups(
 
 def _judge(session: pytest.Session, findings: list[Finding], reporter: Any, root: str) -> None:
     """Report what is loaded and no test reads, and fail the run for them."""
-    unread = judge(_notes(session.config))
+    unread = _not_ignored(session.config, judge(_notes(session.config)))
     findings.extend(unread)
     _fail_the_run(session, unread, "no test reads what these queries load", reporter, root)
 
@@ -582,10 +627,27 @@ def _fail_the_run(
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
+def _judged(config: pytest.Config) -> list[Rule]:
+    """The lines of ``queryspy_ignore`` that this run could have needed. A run that
+    enforces and reports nothing did not look."""
+    fail_on = _session_fail_on(config)
+    if not fail_on and not _collects(config):
+        return []
+    looked_for = fail_on | _N_PLUS_ONE
+    knows_places = bool(config.getini("queryspy_capture_stacks"))
+    return [
+        rule
+        for rule in config.stash[_RULES]
+        if rule.kinds <= looked_for and (knows_places or not rule.has_place)
+    ]
+
+
 def _say_what_hides_nothing(config: pytest.Config, reporter: Any) -> None:
     """Name what can be deleted. It fails nothing: code that no longer needs an
     ``ignore()`` got better, not worse."""
-    idle = of_no_use(_hiding(config))
+    idle = of_no_use(
+        [*_hiding(config), *((_as_an_option(rule), False) for rule in _judged(config))]
+    )
     if not idle:
         return
     _note(reporter, "\n\nqueryspy: nothing to hide in this run, so these can go:")
@@ -675,7 +737,9 @@ def queryspy(request: pytest.FixtureRequest) -> Iterator[Recorder]:
     orm_only = bool(config.getini("queryspy_orm_only"))
     kinds = config.stash[_FAIL_ON]
     with (
-        record(capture_stacks=capture, orm_only=orm_only, kinds=kinds) as recorder,
+        record(
+            capture_stacks=capture, orm_only=orm_only, kinds=kinds, keep_statements=True
+        ) as recorder,
         _follow(recorder, request.node),
     ):
         yield recorder

@@ -92,7 +92,8 @@ def test_without_stacks_a_relationship_is_one_place(project: pytest.Pytester) ->
 
 def _asks_for_everything(tmp_path: Path, started_in: str, argument: str) -> bool:
     config = SimpleNamespace(
-        invocation_params=SimpleNamespace(dir=tmp_path / started_in),
+        invocation_params=SimpleNamespace(dir=tmp_path / started_in, args=(argument,)),
+        getoption=lambda name, default: default,
         rootpath=tmp_path,
         args=[argument],
         getini=lambda name: ["tests"],

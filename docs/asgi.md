@@ -55,6 +55,7 @@ N+1 detected: 11 queries for Project.tasks (lazy load)
 | `panel` | `False` | Serve the debug panel |
 | `panel_path` | `/__queryspy__` | Where to serve it |
 | `history` | `50` | How many requests the panel remembers |
+| `ignore` | `""` | What to leave out of every report, as in [`queryspy_ignore`](pytest.md#ignoring-something-everywhere): a list, or a text with one on each line. Places start at the folder the server was started in |
 
 ## The panel
 

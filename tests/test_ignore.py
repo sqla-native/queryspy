@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from queryspy import ignore, no_n_plus_one, record
 from queryspy._kinds import KINDS, names_of
+from queryspy._middleware import MiddlewareCore
 from queryspy._suite import marked_at, of_no_use
 
 from .conftest import Team, User
@@ -425,3 +426,14 @@ def test_a_test_that_is_no_function_is_named_as_it_is() -> None:
     item: Any = SimpleNamespace(nodeid="guide.rst::guide.rst", parent=SimpleNamespace(nodeid="x"))
     item.iter_markers_with_node = lambda name: iter([(item, name)])
     assert marked_at(item) == "guide.rst::guide.rst"
+
+
+@pytest.mark.parametrize(("rules", "counted"), [((), "1"), ("lazy_load User.*", None)])
+def test_the_header_counts_what_is_reported(
+    session: Session, rules: Any, counted: str | None
+) -> None:
+    core = MiddlewareCore(ignore=rules)
+    with record() as spy:
+        for user in session.scalars(select(User)):
+            list(user.addresses)
+    assert dict(core.counter_headers(spy)).get("x-queryspy-findings") == counted

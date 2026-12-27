@@ -35,6 +35,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is still reported. Without a name it ignores everything, as before.
 - **A run of the whole suite names each `ignore()` and each `allow_n_plus_one=True` that hid
   nothing**, so they can be removed. It fails nothing.
+- **`queryspy_ignore` leaves findings out everywhere**, by kind, label and place, as in
+  `lazy_load AuditLog.*` or `n_plus_one * at app/admin/*`. The middlewares take the same lines
+  as `ignore=`. A run of the whole suite names the lines that hid nothing.
+- **`Recorder.snapshot()`: which statements ran, in order**, as a list of short texts to
+  compare in a test. They have no values and no selected columns, and are the same on SQLite,
+  PostgreSQL and MySQL for the same query. The `queryspy` fixture has it too.
+- `--queryspy-baseline-update` says how many entries of each kind were added and removed.
 - **`queryspy_fixtures = true` checks what runs before a test**: fixtures, and `setUp()` of a
   `unittest.TestCase`. A finding fails the run once, and not every test that uses the fixture.
 - `record()` and both middlewares take `kinds=`, with the same names as
@@ -70,6 +77,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A second place with the same N+1 was not reported.** When one test or one request repeated
+  the same thing in two functions, only the one that repeated more was named, and a baseline
+  entry for it hid the other. Each is a finding of its own now.
+- **`--queryspy-baseline-update` on a part of the suite removed the entries of every test that
+  did not run.** Now only a run of the whole suite that passes removes entries. For the same
+  reason a run of a part no longer reports entries as gone, and `--queryspy-baseline-prune`
+  does nothing there.
+- `--lf` and `--ignore` on the command line count as a part of the suite.
 - The queries of a `unittest.IsolatedAsyncioTestCase` were never seen.
 - Objects read with `select(...).from_statement(text(...))` in a loop were missed.
 - On older SQLAlchemy 2.0 versions, the columns a subclass keeps in a table of its own
@@ -78,7 +93,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Upgrading
 
 A baseline may list loops that were in tests. They are reported as stale: prune them with
-`--queryspy-baseline-prune`.
+`--queryspy-baseline-prune`. It may also be missing a second place in a test it already lists,
+which 0.11 did not report: fix it, or record it with `--queryspy-baseline-update`.
 
 ## [0.11.0] - 2026-12-26
 

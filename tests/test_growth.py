@@ -18,8 +18,9 @@ from queryspy import (
     ignore,
     record,
 )
-from queryspy._growth import Growth, grown, shape_of
+from queryspy._growth import Growth, grown
 from queryspy._report import render_growth
+from queryspy._shapes import shape_of
 
 from .conftest import Address, User
 

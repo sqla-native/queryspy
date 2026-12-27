@@ -23,7 +23,7 @@ else that speaks WSGI. No framework dependency, no new packages.
 
 Options are identical to the ASGI middleware — `budget`, `threshold`,
 `capture_stacks`, `kinds`, `external_calls`, `add_headers`, `logger`, `on_report`, `panel`, `panel_path`,
-`history`. The panel works the same way; see the [ASGI guide](asgi.md#the-panel).
+`history`, `ignore`. The panel works the same way; see the [ASGI guide](asgi.md#the-panel).
 
 ## When the report is emitted
 

@@ -81,6 +81,33 @@ cannot tell, and it takes a test that adds data. What to know:
 
 It works the same around `await` and around a test client.
 
+## Which statements ran
+
+A count says that something changed, and a snapshot says what:
+
+```python
+from queryspy import record
+
+
+def test_list_users(session):
+    with record(keep_statements=True) as spy:
+        list_users(session)
+    assert spy.snapshot() == [
+        "SELECT ... FROM user WHERE user.team_id = ? LIMIT ?",
+        "SELECT ... FROM address WHERE address.user_id IN (?)",
+    ]
+```
+
+It is a plain list with one line for each statement, in order. A line has no values, and
+`...` in place of the selected columns, so a new column in a model changes nothing, while a
+new filter, join or order does. Names lose their quotes and parameters are always `?`:
+SQLite, PostgreSQL and MySQL give the same lines when they get the same query. They do not
+always: an `INSERT` has a `RETURNING` only where the database knows it, and a new version of
+SQLAlchemy may write a query another way.
+
+The fixture has it too, as `queryspy.snapshot()`. A tool that fills in expected values, such
+as `inline-snapshot`, can write the list for you.
+
 ## The fixture
 
 ```python
@@ -131,6 +158,31 @@ It fails nothing. A block that no test reaches is not listed, nor one that names
 run did not look for. For `unused_eager_load` and `unused_column` a block counts as needed
 whenever it has a query in it.
 
+## Ignoring something everywhere
+
+What a project never wants to hear about goes in its configuration, one on each line:
+
+```toml
+[tool.pytest.ini_options]
+queryspy_ignore = [
+    "lazy_load AuditLog.*",
+    "n_plus_one * at app/admin/*",
+    "repeated_statement SELECT ... FROM setting* at app/settings.py:load()",
+]
+```
+
+A line is a kind, a label and, if need be, a place: the same way a
+[baseline entry](baseline.md#pruning-as-you-fix-things) is printed, so you can copy one. `*`
+stands for anything and is the only special character. The kind takes the names that
+`queryspy_fail_on` takes, and a line that cannot be read stops the run.
+
+What is on the list is in no report and no baseline either. The queries still count towards
+a budget. A run of the whole suite that passes names the lines that hid nothing, next to the
+idle `ignore()` blocks.
+
+Use a [baseline](baseline.md) for what you mean to fix, and this for what you do not. The
+[middlewares](asgi.md#options) take the same lines as `ignore=`.
+
 ## Command line and ini
 
 | Option | Effect |
@@ -145,6 +197,7 @@ whenever it has a query in it.
 | `queryspy_fail_on = n_plus_one,blocking_query,missing_index` | Also fail on a [synchronous query on the event loop](detectors.md#blocking_query) and on a [lookup without an index](detectors.md#missing_index) |
 | `queryspy_fail_on = n_plus_one,unused_eager_load` | Also fail the run when [no test reads](detectors.md#unused_eager_load) what a query loads |
 | `queryspy_fail_on = n_plus_one,unused_column` | Also fail the run when [no test reads](detectors.md#unused_column) a large column that a query loads |
+| `queryspy_ignore = lazy_load User.*` | Leave findings [out everywhere](#ignoring-something-everywhere) |
 | `queryspy_test_loops = true` | Also report a repeat whose [loop is in the tests](detectors.md#repeats-are-counted-per-step-of-a-test) |
 | `queryspy_fixtures = true` | Also check [what fixtures and `setUp()` do](detectors.md#checking-the-set-up-too) |
 | `queryspy_budget = 10` | Maximum statements per test |

@@ -1,6 +1,6 @@
 {
   "tool": "queryspy",
-  "version": "0.4.1",
+  "version": "0.11.0",
   "entries": [
     {
       "kind": "column_load",
@@ -28,13 +28,19 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT project.id, project.name FROM project",
+      "label": "SELECT ... FROM project",
+      "file": "fastapi_app/app.py",
+      "function": "list_projects"
+    },
+    {
+      "kind": "repeated_statement",
+      "label": "SELECT ... FROM project",
       "file": "fastapi_app/app.py",
       "function": "list_projects_fixed"
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT project.id, project.name FROM project WHERE project.id = :pk_1",
+      "label": "SELECT ... FROM project WHERE project.id = :pk_1",
       "file": "fastapi_app/app.py",
       "function": "list_projects_by_id"
     }

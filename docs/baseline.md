@@ -20,6 +20,17 @@ queryspy: wrote 23 baseline entries to queryspy-baseline.json
 Updating is a **recording** run, not an enforcing one — it will not fail, even
 with `--queryspy-strict`. Commit the file.
 
+The next update also says how the file moved:
+
+```
+queryspy: wrote 21 baseline entries to queryspy-baseline.json
+  lazy_load: 0 added, 3 removed, 14 now
+  repeated_statement: 1 added, 0 removed, 7 now
+```
+
+Only a run of the whole suite that passes takes entries out. After `-k`, a path, `--lf` or a
+failed test, an update adds what is new and keeps the rest.
+
 ## Then turn the gate on
 
 ```bash
@@ -80,11 +91,9 @@ baseline only shrinks; `--queryspy-baseline-update` also adds whatever it finds.
 A run that does not pass leaves the file alone, since a test that stopped early
 never reached the rest of its queries.
 
-!!! warning "Prune from the whole suite"
-
-    An entry is removed because no test in this run produced it. With `-k`, `-m`
-    or a path that leaves tests out, the entries only those tests produce are
-    removed as well.
+Nor does a run of a part of the suite, with `-k`, `-m`, `--lf` or a path that leaves tests
+out: it cannot tell what the other tests still produce, so it reports no entry as gone and
+prunes nothing.
 
 !!! warning "A baseline is not a budget"
 

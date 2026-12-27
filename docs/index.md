@@ -61,19 +61,12 @@ One runtime dependency: SQLAlchemy. The pytest plugin registers itself.
 
 ## Why this exists
 
-[`nplusone`](https://github.com/jmcarp/nplusone) is still the answer everyone
-gives, and it last shipped to PyPI in **May 2018**. It predates SQLAlchemy 2.0,
-has no async support, and worked by monkeypatching ORM internals — which is why
-it stopped working rather than being ported. Everything adjacent is stale too:
-`sqltap` (2019), `sqlalchemy-easy-profile` (2023).
+FastAPI with async SQLAlchemy is a common way to build a Python backend, and a lazy load in
+a loop is as easy to write there as anywhere. queryspy finds it in the tests you already have.
 
-Meanwhile FastAPI plus async SQLAlchemy became the default modern Python
-backend, with effectively no tooling of its own.
-
-SQLAlchemy 2.0 added the `do_orm_execute` event and an `ORMExecuteState` that
-exposes lazy-load attribution as public API. queryspy is built on that. Two checks
-that are off by default need more, and the [design notes](design.md#the-one-patch) say
-what they replace, and for how long.
+It is built on `do_orm_execute`, the event SQLAlchemy 2.0 added, which says when a query is a
+lazy load. Two checks that are off by default need more, and the
+[design notes](design.md#the-one-patch) say what they replace, and for how long.
 
 [About 350 scenarios](scenarios.md) are checked on every change, and the ones that
 do not work yet are listed next to the others.
@@ -83,6 +76,26 @@ do not work yet are listed next to the others.
     queryspy is a testing and diagnostics tool. It does not change loader
     strategies, rewrite queries, or optimise anything. It tells you where the
     problem is and what to paste; the fix is yours.
+
+## Coming from nplusone?
+
+The two checks you know are here, for SQLAlchemy 2.0 and for async code:
+
+| In nplusone | In queryspy |
+| --- | --- |
+| Lazy loads in a loop | [`lazy_load`](detectors.md), on by default |
+| Unused eager loads | [`unused_eager_load`](detectors.md#unused_eager_load), off by default and judged over the whole test suite |
+| `NPLUSONE_RAISE` in the tests | [`pytest --queryspy-strict`](pytest.md#command-line-and-ini) |
+| `NPlusOneMiddleware`, `NPlusOne(app)` | `QuerySpyMiddleware` for [WSGI](wsgi.md) or [ASGI](asgi.md) |
+| `with Profiler():` | [`with no_n_plus_one():`](pytest.md#assertions) |
+| `with signals.ignore(signals.lazy_load):` | [`with queryspy.ignore("lazy_load"):`](pytest.md#ignoring-a-block) |
+| `NPLUSONE_WHITELIST` | [`queryspy_ignore`](pytest.md#ignoring-something-everywhere), with lines such as `lazy_load User.*` |
+
+New to you: repeated statements that are no lazy load, a `fix:` line with the code to paste,
+[baselines](baseline.md) for a suite that already has findings, query budgets, and
+[more checks](detectors.md#turning-the-others-on) to turn on.
+
+Not here: Django and Peewee. Older SQLAlchemy than 2.0 is not supported either.
 
 ## Requirements
 
