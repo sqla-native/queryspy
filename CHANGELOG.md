@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-27
+
 ### Added
 
 - **`blocking_query`: a synchronous query inside an `async def`**, which stops every
@@ -600,6 +602,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.12.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.12.0
 [0.11.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.0
 [0.10.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.10.0
 [0.9.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.9.0
