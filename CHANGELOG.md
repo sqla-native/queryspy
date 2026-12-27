@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-27
+
 ### Fixed
 
 - **A project that always deselects some tests never had a run of the whole suite.** With
@@ -521,6 +523,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.11.2]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.2
 [0.11.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.1
 [0.11.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.0
 [0.10.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.10.0
