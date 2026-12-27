@@ -93,10 +93,12 @@ _SELECT_HEAD = re.compile(r"(SELECT)\b(\s+DISTINCT\b)?", re.IGNORECASE)
 _LIST_TOKENS = re.compile(
     r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]|\(|\)|\bFROM\b""", re.IGNORECASE
 )
-# A schema on a column, ``s.t.c``: the first of three names. Not on a name that
-# continues a dotted chain, or that sits inside a quoted one.
-_SCHEMA_ON_COLUMN = re.compile(rf"(?<![\w.\"`\]]){_NAME}\.(?={_NAME}\.{_NAME})")
-# A schema on a table, ``FROM s.t``: the first of two names after FROM or JOIN.
+# A schema on a column, ``s.t.c`` or ``db.s.t.c``: every name but the last two. All of
+# them at once, because a label is reshaped again when its file is read. Not on a name
+# that continues a dotted chain, or that sits inside a quoted one.
+_SCHEMA_ON_COLUMN = re.compile(rf"(?<![\w.\"`\]])(?:{_NAME}\.)+(?={_NAME}\.{_NAME})")
+# A schema on a table, ``FROM s.t``: the first of two names after FROM or JOIN. Of a
+# longer name the pattern above has left two.
 _SCHEMA_ON_TABLE = re.compile(rf"\b(FROM|JOIN)(\s+){_NAME}\.(?={_NAME})", re.IGNORECASE)
 
 
