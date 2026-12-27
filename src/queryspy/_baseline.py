@@ -44,6 +44,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -198,10 +199,18 @@ def _entry_from(item: dict[str, Any]) -> BaselineEntry:
     )
 
 
-def save(path: Path, findings: list[Finding], *, version: str, root: str | None = None) -> int:
-    """Write a baseline from these findings. Returns how many were recorded."""
+def save(
+    path: Path,
+    findings: list[Finding],
+    *,
+    version: str,
+    root: str | None = None,
+    keep: Iterable[BaselineEntry] = (),
+) -> int:
+    """Write a baseline from these findings, and from the entries to ``keep``. Returns
+    how many were recorded."""
     entries = sorted(
-        {entry_for(finding, root=root) for finding in findings},
+        {entry_for(finding, root=root) for finding in findings}.union(keep),
         key=lambda e: (e.kind, e.label, e.file or "", e.function or ""),
     )
     document = {

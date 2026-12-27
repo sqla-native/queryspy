@@ -93,12 +93,21 @@ jobs:
       # floating major tag exists and keeps moving - a manual one goes stale on
       # the first release nobody remembers to update, and the documented snippet
       # silently starts failing with "Unable to resolve action".
+      #
+      # A fix for an older version is released after a newer one, and must not take
+      # the tag back to it.
       - name: Move the floating major tag
         if: startsWith(github.ref_name, 'v') || github.event.inputs.tag != ''
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           MAJOR="$(echo "$TAG" | cut -d. -f1)"      # v0.3.0 -> v0
+          NEWEST="$(git ls-remote --refs --tags origin "$MAJOR.*" | sed 's|.*refs/tags/||' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          if [ "$TAG" != "$NEWEST" ]; then
+            echo "$MAJOR stays where it is: $NEWEST is newer than $TAG"
+            exit 0
+          fi
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag -f -a "$MAJOR" -m "Floating major tag -> $TAG" "$TAG^{commit}"
@@ -147,6 +156,10 @@ jobs:
           fi
           args=(--verify-tag --title "$TITLE $version")
           case "$version" in *-*) args+=(--prerelease) ;; esac
+          # A fix for an older version is not the latest release.
+          newest="$(git ls-remote --refs --tags origin 'v*.*' | sed 's|.*refs/tags/||' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          if [ "$TAG" != "$newest" ]; then args+=(--latest=false); fi
           if [ -n "$notes" ]; then
             gh release create "$TAG" "${args[@]}" --notes "$notes"
           else
