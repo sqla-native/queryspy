@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A baseline now keeps a repeated statement whose table has a name of three or more parts, such
+  as `db.schema.table` in `text()`. The finding was reported as new on every run, and its entry
+  as no longer occurring. Existing files match without an update.
+
 ## [0.11.2] - 2026-12-27
 
 ### Fixed
