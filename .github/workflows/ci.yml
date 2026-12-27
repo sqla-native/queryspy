@@ -160,6 +160,29 @@ jobs:
       - run: python -c "import sqlalchemy; print('sqlalchemy', sqlalchemy.__version__)"
       - run: pytest -q -n auto --dist loadgroup
 
+  older-version:
+    name: queryspy 0.11 on the newest SQLAlchemy
+    # Weekly and by hand only, like the one above. Projects that stay on 0.11 still
+    # get the next SQLAlchemy, and a schedule runs for the default branch alone.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 0.11.x
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: uv pip install --system -e . --group dev
+      - run: python -c "import sqlalchemy; print('sqlalchemy', sqlalchemy.__version__)"
+      - run: pytest -q -n auto
+      - run: uv pip install --system "sqlalchemy @ git+https://github.com/sqlalchemy/sqlalchemy@main"
+        env:
+          DISABLE_SQLALCHEMY_CEXT: "1"
+      - run: python -c "import sqlalchemy; print('sqlalchemy', sqlalchemy.__version__)"
+      - run: pytest -q -n auto
+
   packaging:
     name: Packaging and supply chain
     runs-on: ubuntu-latest

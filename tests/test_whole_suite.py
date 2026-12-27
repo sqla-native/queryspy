@@ -96,9 +96,9 @@ def _asks_for_everything(tmp_path: Path, started_in: str, argument: str) -> bool
         getoption=lambda name, default: default,
         rootpath=tmp_path,
         args=[argument],
-        getini=lambda name: ["tests"],
+        getini=lambda name: ["tests"] if name == "testpaths" else [],
     )
-    return is_whole_suite(config, deselected=False)  # type: ignore[arg-type]
+    return is_whole_suite(config, deselections=0)  # type: ignore[arg-type]
 
 
 def test_paths_start_where_pytest_did(tmp_path: Path) -> None:

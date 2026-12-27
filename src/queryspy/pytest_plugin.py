@@ -57,12 +57,13 @@ _NOTES: pytest.StashKey[list[Note]] = pytest.StashKey()
 _SET_UPS: pytest.StashKey[SetUps] = pytest.StashKey()
 _HIDING: pytest.StashKey[list[tuple[str, bool]]] = pytest.StashKey()
 """Every ``ignore()`` and exemption that a test came by, and whether it hid something."""
-_DESELECTED: pytest.StashKey[bool] = pytest.StashKey()
+_DESELECTIONS: pytest.StashKey[int] = pytest.StashKey()
+"""How many times a plugin, or pytest itself, said that it leaves tests out."""
 _IS_TEST_FILE: pytest.StashKey[Callable[[str], bool]] = pytest.StashKey()
 _WORKER_NOTES_KEY = "queryspy_notes"
 _WORKER_SET_UPS_KEY = "queryspy_set_ups"
 _WORKER_HIDING_KEY = "queryspy_hiding"
-_WORKER_DESELECTED_KEY = "queryspy_deselected"
+_WORKER_DESELECTIONS_KEY = "queryspy_deselections"
 _WORKER_PARTS_KEY = "queryspy_lost_parts"
 _WORKER_OUTPUT_KEY = "queryspy_findings"
 """Where an xdist worker hands its findings to the controller, in
@@ -437,7 +438,8 @@ def _notes(config: pytest.Config) -> list[Note]:
 
 def pytest_deselected(items: list[pytest.Item]) -> None:
     if items:
-        items[0].config.stash[_DESELECTED] = True
+        stash = items[0].config.stash
+        stash[_DESELECTIONS] = stash.get(_DESELECTIONS, 0) + 1
 
 
 def _report_format(path: str, choice: str) -> str:
@@ -537,14 +539,14 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         ]
         output[_WORKER_SET_UPS_KEY] = [_encode(finding) for finding in _from_set_ups(config)]
         output[_WORKER_HIDING_KEY] = [list(note) for note in _hiding(config)]
-        output[_WORKER_DESELECTED_KEY] = config.stash.get(_DESELECTED, False)
+        output[_WORKER_DESELECTIONS_KEY] = config.stash.get(_DESELECTIONS, 0)
         output[_WORKER_PARTS_KEY] = [part.name for part in lost_parts()]
         return
     root = str(config.rootpath)
     reporter = config.pluginmanager.get_plugin("terminalreporter")
     incomplete = _say_what_is_missing(config, reporter)
     whole = not incomplete and is_whole_suite(
-        config, deselected=config.stash.get(_DESELECTED, False)
+        config, deselections=config.stash.get(_DESELECTIONS, 0)
     )
     judged = whole and exitstatus == pytest.ExitCode.OK
     _report_set_ups(session, findings, reporter, root)
@@ -683,8 +685,9 @@ def pytest_testnodedown(node: Any, error: object) -> None:
         config.stash[_SET_UPS].found.extend(map(_decode, output.get(_WORKER_SET_UPS_KEY, ())))
     _hiding(config).extend((what, of_use) for what, of_use in output.get(_WORKER_HIDING_KEY, ()))
     note_lost(output.get(_WORKER_PARTS_KEY, ()))
-    if output.get(_WORKER_DESELECTED_KEY):
-        config.stash[_DESELECTED] = True
+    config.stash[_DESELECTIONS] = max(
+        config.stash.get(_DESELECTIONS, 0), output.get(_WORKER_DESELECTIONS_KEY, 0)
+    )
     # Workers finish in whatever order they finish; keep the report stable.
     # The sort is stable, so each test's own worst-first order survives.
     merged.sort(key=lambda finding: finding.origin or "")

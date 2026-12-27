@@ -31,6 +31,10 @@ queryspy: wrote 21 baseline entries to queryspy-baseline.json
 Only a run of the whole suite that passes takes entries out. After `-k`, a path, `--lf` or a
 failed test, an update adds what is new and keeps the rest.
 
+What your configuration always leaves out does not count: with `addopts = -m "not slow"`, the
+other tests are the whole suite. Set `testpaths` if your tests are not in one folder at the top
+of the project, so that queryspy knows what the whole suite is.
+
 ## Then turn the gate on
 
 ```bash
