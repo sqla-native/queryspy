@@ -60,8 +60,9 @@ _FINDINGS: pytest.StashKey[list[Finding]] = pytest.StashKey()
 _BASELINE: pytest.StashKey[set[BaselineEntry]] = pytest.StashKey()
 _FAIL_ON: pytest.StashKey[frozenset[str]] = pytest.StashKey()
 _LOST_WORKERS: pytest.StashKey[list[str]] = pytest.StashKey()
-_DESELECTED: pytest.StashKey[bool] = pytest.StashKey()
-_WORKER_DESELECTED_KEY = "queryspy_deselected"
+_DESELECTIONS: pytest.StashKey[int] = pytest.StashKey()
+"""How many times a plugin, or pytest itself, said that it leaves tests out."""
+_WORKER_DESELECTIONS_KEY = "queryspy_deselections"
 _WORKER_OUTPUT_KEY = "queryspy_findings"
 """Where an xdist worker hands its findings to the controller, in
 ``config.workeroutput``; xdist ships that dict back when the worker finishes."""
@@ -370,7 +371,8 @@ def _write_report(session: pytest.Session, findings: list[Finding], root: str) -
 
 def pytest_deselected(items: list[pytest.Item]) -> None:
     if items:
-        items[0].config.stash[_DESELECTED] = True
+        stash = items[0].config.stash
+        stash[_DESELECTIONS] = stash.get(_DESELECTIONS, 0) + 1
 
 
 def _handle_baseline(
@@ -441,7 +443,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if _is_xdist_worker(config):
         output = config.workeroutput  # type: ignore[attr-defined]
         output[_WORKER_OUTPUT_KEY] = [_encode(finding) for finding in findings]
-        output[_WORKER_DESELECTED_KEY] = config.stash.get(_DESELECTED, False)
+        output[_WORKER_DESELECTIONS_KEY] = config.stash.get(_DESELECTIONS, 0)
         return
     root = str(config.rootpath)
     lost = config.stash.get(_LOST_WORKERS, [])
@@ -457,7 +459,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         if _baseline_path(config) is not None:
             _note(reporter, "queryspy: baseline left unchanged because the run is incomplete")
         return
-    whole = is_whole_suite(config, deselected=config.stash.get(_DESELECTED, False))
+    whole = is_whole_suite(config, deselections=config.stash.get(_DESELECTIONS, 0))
     _handle_baseline(config, findings, root, whole=whole, passed=exitstatus == pytest.ExitCode.OK)
 
 
@@ -480,8 +482,9 @@ def pytest_testnodedown(node: Any, error: object) -> None:
         name = str(getattr(node, "workerinput", {}).get("workerid", node))
         config.stash.setdefault(_LOST_WORKERS, []).append(name)
         return
-    if output.get(_WORKER_DESELECTED_KEY):
-        config.stash[_DESELECTED] = True
+    config.stash[_DESELECTIONS] = max(
+        config.stash.get(_DESELECTIONS, 0), output.get(_WORKER_DESELECTIONS_KEY, 0)
+    )
     merged = _collected(config)
     merged.extend(_decode(item) for item in payload)
     # Workers finish in whatever order they finish; keep the report stable.
