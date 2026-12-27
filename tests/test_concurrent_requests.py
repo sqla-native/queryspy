@@ -511,6 +511,19 @@ def test_other_things_of_the_same_name(kept: Any) -> None:
     assert asked.answers == [None, None]
 
 
+def test_a_task_that_runs_next_to_the_test() -> None:
+    """The test waits for something else meanwhile."""
+    asked = _Asked()
+
+    async def main() -> None:
+        task = asyncio.create_task(asked.ask_soon())
+        await asyncio.wait_for(asyncio.sleep(0.05), 5)
+        await task
+
+    asyncio.run(main())
+    assert asked.answers == [None]
+
+
 def test_a_task_that_only_a_library_waits_for(monkeypatch: pytest.MonkeyPatch) -> None:
     """An event loop runs the outermost task, and no code of the project waits for it."""
     asked = _Asked()
