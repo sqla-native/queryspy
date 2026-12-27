@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A project that always deselects some tests never had a run of the whole suite.** With
+  `addopts = -m "not slow"`, entries that were gone were not reported or pruned, and an update
+  kept them. Only what the command line leaves out counts now.
+- In a project without `testpaths`, a run of one folder of tests, such as `tests/unit`, still
+  counted as the whole suite, and an update removed the entries of the others.
+
+The same fixes are in 0.12.1.
+
 ## [0.11.1] - 2026-12-27
 
 ### Fixed

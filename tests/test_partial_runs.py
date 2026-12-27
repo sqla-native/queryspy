@@ -148,11 +148,87 @@ def test_which_paths_are_the_whole_suite(
         getoption=lambda name, default: default,
         rootpath=tmp_path,
         args=arguments,
-        getini=lambda name: testpaths,
+        getini=lambda name: testpaths if name == "testpaths" else [],
     )
-    assert is_whole_suite(config, deselected=False) is whole  # type: ignore[arg-type]
+    assert is_whole_suite(config, deselections=0) is whole  # type: ignore[arg-type]
 
 
 def test_what_the_project_always_leaves_out_is_no_part(project: pytest.Pytester) -> None:
     project.makeini("[pytest]\naddopts = --ignore=test_names.py\n")
     _run(project).stdout.fnmatch_lines(["*queryspy: 1 baseline entry no longer occurs:"])
+
+
+ALWAYS = {
+    "a mark": """addopts = -m "not slow" """,
+    "a mark in one word": """addopts = "-mnot slow" """,
+    "a word": """addopts = -k "not slow" """,
+    "a test": "addopts = --deselect=test_slow.py::test_slow",
+    "a mark and a test": """addopts = -m "not slow" --deselect test_slow.py::test_other""",
+}
+
+
+@pytest.fixture
+def slow(project: pytest.Pytester, request: pytest.FixtureRequest) -> pytest.Pytester:
+    """A project whose settings always deselect something, with one entry that is gone."""
+    project.makeini(f"[pytest]\nmarkers =\n    slow: takes long\n{request.param}\n")
+    (project.path / "test_slow.py").write_text(
+        "import pytest\n\n@pytest.mark.slow\ndef test_slow():\n    pass\n\n\n"
+        "def test_other():\n    pass\n"
+    )
+    _write(project, names="pass")
+    return project
+
+
+@pytest.mark.parametrize("slow", ALWAYS.values(), ids=ALWAYS, indirect=True)
+@pytest.mark.parametrize("workers", [(), ("-n", "2")], ids=["one process", "workers"])
+def test_what_the_project_always_deselects_is_no_part(
+    slow: pytest.Pytester, workers: tuple[str, ...]
+) -> None:
+    gone = ["*queryspy: 1 baseline entry no longer occurs:"]
+    _run(slow, *workers).stdout.fnmatch_lines(gone)
+    _run(slow, *workers, "--queryspy-baseline-update").stdout.no_fnmatch_line("*kept*")
+    assert _kinds(slow) == ["lazy_load"]
+
+
+LESS = {
+    "another mark": ("-m", "not slow and not other"),
+    "a word": ("-k", "not other"),
+    "a test": ("--deselect=test_slow.py::test_other",),
+    "a plugin": ("-p", "picky"),
+}
+
+
+@pytest.mark.parametrize("slow", [ALWAYS["a mark"]], indirect=True)
+@pytest.mark.parametrize("less", LESS.values(), ids=LESS)
+def test_less_than_the_project_always_runs_is_a_part(
+    slow: pytest.Pytester, less: tuple[str, ...]
+) -> None:
+    slow.syspathinsert()
+    (slow.path / "picky.py").write_text(
+        "def pytest_collection_modifyitems(config, items):\n"
+        "    config.hook.pytest_deselected(items=[items.pop()])\n"
+    )
+    result = _run(slow, "--queryspy-baseline-update", *less)
+    result.stdout.fnmatch_lines(["  kept 1 not seen in this run, which left out a part of the*"])
+    assert _kinds(slow) == ["lazy_load", "repeated_statement"]
+
+
+FOLDERS = {
+    "the project": (".", True),
+    "its folder of tests": ("tests", True),
+    "one in there": ("tests/unit", False),
+}
+
+
+@pytest.mark.parametrize(("folder", "whole"), FOLDERS.values(), ids=FOLDERS)
+def test_a_folder_of_a_project_that_names_none(
+    project: pytest.Pytester, folder: str, whole: bool
+) -> None:
+    """Without ``testpaths``, a folder further down leaves out what is next to it."""
+    for name in ("names", "lazy"):
+        (project.path / f"test_{name}.py").unlink()
+    unit = project.path / "tests" / "unit"
+    unit.mkdir(parents=True)
+    (unit / "test_unit.py").write_text("def test_unit():\n    pass\n")
+    _run(project, folder, "--queryspy-baseline-update")
+    assert _kinds(project) == ([] if whole else ["lazy_load", "repeated_statement"])
