@@ -43,6 +43,7 @@ from ._recorder import Recorder
 from ._report import render_findings, render_statements
 from ._serialize import to_json, to_sarif
 from ._steps import TestSteps
+from ._suite import is_whole_suite
 from .api import (
     CallInTransactionError,
     CartesianLoadError,
@@ -59,6 +60,8 @@ _FINDINGS: pytest.StashKey[list[Finding]] = pytest.StashKey()
 _BASELINE: pytest.StashKey[set[BaselineEntry]] = pytest.StashKey()
 _FAIL_ON: pytest.StashKey[frozenset[str]] = pytest.StashKey()
 _LOST_WORKERS: pytest.StashKey[list[str]] = pytest.StashKey()
+_DESELECTED: pytest.StashKey[bool] = pytest.StashKey()
+_WORKER_DESELECTED_KEY = "queryspy_deselected"
 _WORKER_OUTPUT_KEY = "queryspy_findings"
 """Where an xdist worker hands its findings to the controller, in
 ``config.workeroutput``; xdist ships that dict back when the worker finishes."""
@@ -131,7 +134,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help=(
             "Remove baseline entries that no longer occur, and never add one. "
-            "The gate still applies. Use it on a run of the whole suite."
+            "The gate still applies. Needs a run of the whole suite."
         ),
     )
 
@@ -365,29 +368,49 @@ def _write_report(session: pytest.Session, findings: list[Finding], root: str) -
     path.write_text(render(findings, version=__version__, root=root), encoding="utf-8")
 
 
+def pytest_deselected(items: list[pytest.Item]) -> None:
+    if items:
+        items[0].config.stash[_DESELECTED] = True
+
+
 def _handle_baseline(
-    session: pytest.Session, findings: list[Finding], root: str, exitstatus: int
+    config: pytest.Config, findings: list[Finding], root: str, *, whole: bool, passed: bool
 ) -> None:
-    path = _baseline_path(session.config)
+    path = _baseline_path(config)
     if path is None:
         return
-    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
-
-    if session.config.getoption("--queryspy-baseline-update"):
-        count = save_baseline(path, findings, version=__version__, root=root)
+    reporter = config.pluginmanager.get_plugin("terminalreporter")
+    gone = stale_entries(config.stash[_BASELINE], findings, root=root)
+    if config.getoption("--queryspy-baseline-update"):
+        # Only a run that reached everything can tell that something is gone.
+        keep = () if whole and passed else gone
+        count = save_baseline(path, findings, version=__version__, root=root, keep=keep)
         _note(reporter, f"queryspy: wrote {_entries(count)} to {path}")
+        if keep:
+            _note(reporter, f"  kept {len(keep)} not seen in this run, which {_why(whole)}")
         return
+    if whole:
+        _report_gone(config, reporter, path, gone, passed=passed)
+    elif config.getoption("--queryspy-baseline-prune"):
+        _note(reporter, f"queryspy: {path} left unchanged by a run that {_why(whole)}")
 
-    gone = stale_entries(session.config.stash[_BASELINE], findings, root=root)
+
+def _why(whole: bool) -> str:
+    return "did not pass" if whole else "left out a part of the suite"
+
+
+def _report_gone(
+    config: pytest.Config, reporter: Any, path: Path, gone: list[BaselineEntry], *, passed: bool
+) -> None:
     if not gone:
         return
     verb = "occurs" if len(gone) == 1 else "occur"
     _note(reporter, f"queryspy: {_entries(len(gone))} no longer {verb}:")
     for entry in gone:
         _note(reporter, f"  - {entry}")
-    if not session.config.getoption("--queryspy-baseline-prune"):
+    if not config.getoption("--queryspy-baseline-prune"):
         _note(reporter, "  run with --queryspy-baseline-prune to remove them")
-    elif exitstatus != pytest.ExitCode.OK:
+    elif not passed:
         # A test that stopped early never reached the queries after that point.
         _note(reporter, f"  {path} left unchanged because the run did not pass")
     else:
@@ -416,7 +439,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     config = session.config
     findings = _collected(config)
     if _is_xdist_worker(config):
-        config.workeroutput[_WORKER_OUTPUT_KEY] = [_encode(f) for f in findings]  # type: ignore[attr-defined]
+        output = config.workeroutput  # type: ignore[attr-defined]
+        output[_WORKER_OUTPUT_KEY] = [_encode(finding) for finding in findings]
+        output[_WORKER_DESELECTED_KEY] = config.stash.get(_DESELECTED, False)
         return
     root = str(config.rootpath)
     lost = config.stash.get(_LOST_WORKERS, [])
@@ -432,7 +457,8 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         if _baseline_path(config) is not None:
             _note(reporter, "queryspy: baseline left unchanged because the run is incomplete")
         return
-    _handle_baseline(session, findings, root, exitstatus)
+    whole = is_whole_suite(config, deselected=config.stash.get(_DESELECTED, False))
+    _handle_baseline(config, findings, root, whole=whole, passed=exitstatus == pytest.ExitCode.OK)
 
 
 def _is_xdist_worker(config: pytest.Config) -> bool:
@@ -454,6 +480,8 @@ def pytest_testnodedown(node: Any, error: object) -> None:
         name = str(getattr(node, "workerinput", {}).get("workerid", node))
         config.stash.setdefault(_LOST_WORKERS, []).append(name)
         return
+    if output.get(_WORKER_DESELECTED_KEY):
+        config.stash[_DESELECTED] = True
     merged = _collected(config)
     merged.extend(_decode(item) for item in payload)
     # Workers finish in whatever order they finish; keep the report stable.

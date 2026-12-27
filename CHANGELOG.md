@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-27
+
+### Fixed
+
+- **`--queryspy-baseline-update` on a part of the suite removed the entries of every test that
+  did not run.** Now only a run of the whole suite that passes removes entries. For the same
+  reason a run of a part no longer reports entries as gone, and `--queryspy-baseline-prune`
+  does nothing there.
+
+The same fix is in 0.12.0.
+
 ## [0.11.0] - 2026-12-26
 
 ### Added
@@ -500,6 +511,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.11.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.1
 [0.11.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.0
 [0.10.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.10.0
 [0.9.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.9.0
