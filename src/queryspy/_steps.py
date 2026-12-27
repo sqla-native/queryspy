@@ -37,15 +37,19 @@ import inspect
 import sys
 import threading
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import cached_property
 from itertools import chain
 from types import CodeType, FrameType
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._frames import _greenlet_frames, call_path
 from ._loops import is_in_loop
 
-__all__ = ["Step", "TestSteps"]
+if TYPE_CHECKING:
+    from ._recorder import Recorder
+
+__all__ = ["Step", "TestSteps", "code_of", "following"]
 
 
 class Step(NamedTuple):
@@ -90,8 +94,9 @@ def _suspended_frames(stack: FrameType | None) -> Iterator[FrameType | None]:
     for task in () if loop is None else asyncio.all_tasks(loop):
         waiting: Any = task.get_coro()
         while waiting is not None:
-            yield getattr(waiting, "cr_frame", None)
-            waiting = getattr(waiting, "cr_await", None)
+            # A fixture that yields is an asynchronous generator, with names of its own.
+            yield getattr(waiting, "cr_frame", getattr(waiting, "ag_frame", None))
+            waiting = getattr(waiting, "cr_await", getattr(waiting, "ag_await", None))
 
 
 def _written_in(code: CodeType) -> Iterator[CodeType]:
@@ -109,7 +114,7 @@ class TestSteps:
 
     def __init__(self, code: CodeType, is_test_file: Callable[[str], bool]) -> None:
         self._code = code
-        self._waits = bool(code.co_flags & inspect.CO_COROUTINE)
+        self._waits = bool(code.co_flags & (inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR))
         self._is_test_file = is_test_file
         self._thread = threading.get_ident()
         self._frame: FrameType | None = None
@@ -190,3 +195,36 @@ class TestSteps:
                 return found
         suspended = _suspended_frames(owner)
         return next((f for f in suspended if f is not None and f.f_code is self._code), None)
+
+
+def code_of(function: Any) -> CodeType | None:
+    """The code that a test or a fixture was written as, whatever is wrapped around it."""
+    # Hypothesis runs the test from a function of its own, which it does not
+    # mark as a wrapper.
+    function = getattr(getattr(function, "hypothesis", None), "inner_test", function)
+    code = getattr(inspect.unwrap(function), "__code__", None)
+    return code if isinstance(code, CodeType) else None
+
+
+@contextmanager
+def following(
+    recorder: Recorder,
+    code: CodeType | None,
+    is_test_file: Callable[[str], bool],
+    *,
+    test_loops: bool,
+) -> Iterator[None]:
+    """Count repeats within each step of the function that ``code`` is of.
+
+    Something with no Python function of its own, such as a doctest, is recorded as one
+    window.
+    """
+    if code is None:
+        yield
+        return
+    recorder.steps = TestSteps(code, is_test_file)
+    recorder.test_loops = test_loops
+    try:
+        yield
+    finally:
+        recorder.steps.close()

@@ -1,0 +1,370 @@
+"""What a loop is for decides about a repeat that its queries say nothing about.
+
+Each source here is a file of its own, because the source is what is read. ``QUESTION``
+is the same query every time, and ``SOME`` one with a short list of keys.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import itertools
+import textwrap
+from collections.abc import Callable
+from contextlib import suppress
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+
+import pytest
+from sqlalchemy.orm import Session
+
+from queryspy import AppFrame, Finding, QueryRecord, record
+from queryspy._purpose import waits_for_an_answer
+from queryspy._recorder import _plain_record
+from queryspy._steps import TestSteps
+
+_numbers = itertools.count()
+
+WAITING = {
+    "the test of a while": """
+        while session.scalar(QUESTION) != stop():
+            pass
+    """,
+    "an answer with a name, in the test": """
+        name = None
+        while name != stop():
+            name = session.scalar(QUESTION)
+    """,
+    "a way out in an if": """
+        for _attempt in range(9):
+            if session.scalar(QUESTION) == stop():
+                break
+    """,
+    "a way out by a return, some lines on": """
+        for _attempt in itertools.count():
+            name = session.scalar(QUESTION)
+            print(name)
+            if name == stop():
+                return
+    """,
+    "a way out by an error, with a type on the answer": """
+        while True:
+            name: str = session.scalar(QUESTION)
+            if name == stop():
+                raise StopIteration
+    """,
+    "a way out in the other branch": """
+        while True:
+            name = session.scalar(QUESTION)
+            if name != stop():
+                print(name)
+            else:
+                break
+    """,
+    "an answer kept on an object": """
+        while True:
+            this.name = session.scalar(QUESTION)
+            if this.name == stop():
+                break
+    """,
+    "several lines": """
+        while (
+            session.scalar(
+                QUESTION
+            )
+            != stop()
+        ):
+            pass
+    """,
+}
+
+ASKING_AGAIN = {
+    "once for each item": """
+        for item in range(3), range(4), range(5):
+            name = session.scalar(QUESTION)
+            if name == "nobody":
+                break
+    """,
+    "in a comprehension": """
+        return [session.scalar(QUESTION) for _ in range(3)]
+    """,
+    "a number of times, whatever the answer": """
+        for _attempt in range(3):
+            name = session.scalar(QUESTION)
+    """,
+    "with a way out that depends on something else": """
+        left = [1, 2, 3]
+        while left:
+            name = session.scalar(QUESTION)
+            left.pop()
+            if len(left) > 5:
+                break
+    """,
+    "with an if that only goes on": """
+        for _attempt in range(3):
+            name = session.scalar(QUESTION)
+            if name:
+                print(name)
+    """,
+    "with a function in it that leaves": """
+        for _attempt in range(3):
+            name = session.scalar(QUESTION)
+            if name:
+                def later():
+                    return name
+    """,
+}
+
+SPLITTING = {
+    "a range with a step": """
+        for start in range(0, 6, 2):
+            session.scalars(SOME(KEYS[start : start + 2])).all()
+    """,
+    "a range with a step, in a comprehension": """
+        return [session.scalars(SOME(KEYS[start : start + 2])).all() for start in range(0, 6, 2)]
+    """,
+    "pieces made before": """
+        pieces = [KEYS[start : start + 2] for start in range(0, 6, 2)]
+        for piece in pieces:
+            session.scalars(SOME(piece)).all()
+    """,
+    "pieces made before, one by one": """
+        starts = range(0, 6, 2)
+        pieces = [KEYS[start : start + 2] for start in starts]
+        for piece in pieces:
+            session.scalars(SOME(piece)).all()
+    """,
+    "pieces made before, counted": """
+        pieces = _chunks(KEYS, 2)
+        for number, piece in enumerate(pieces):
+            session.scalars(SOME(piece)).all()
+    """,
+    "a function with a name for it": """
+        for piece in _chunks(KEYS, 2):
+            session.scalars(SOME(piece)).all()
+    """,
+    "a method, counted": """
+        for number, piece in enumerate(this.batched(KEYS, 2)):
+            session.scalars(SOME(piece)).all()
+    """,
+}
+
+LISTS = {
+    "a list for each item": """
+        for piece in [[1, 2], [3, 4], [5, 6]]:
+            session.scalars(SOME(piece)).all()
+    """,
+    "a list for each item, by a name": """
+        pieces = [[1, 2], [3, 4], [5, 6]]
+        others = range(0, 6, 2)
+        for piece in pieces:
+            session.scalars(SOME(piece)).all()
+    """,
+    "a list for each item, handed on": """
+        pieces = [[1, 2], [3, 4], [5, 6]]
+        same = pieces
+        for piece in same:
+            session.scalars(SOME(piece)).all()
+    """,
+    "a list for each item, after a loop with a step": """
+        for piece in [[1, 2], [3, 4], [5, 6]]:
+            for start in range(0, 6, 2):
+                print(start)
+            session.scalars(SOME(piece)).all()
+    """,
+    "a list for each number": """
+        for number in range(1, 4):
+            session.scalars(SOME([number * 2 - 1, number * 2])).all()
+    """,
+    "a list until there is none": """
+        pieces = [[1, 2], [3, 4], [5, 6]]
+        while pieces:
+            session.scalars(SOME(pieces.pop(0))).all()
+    """,
+    "one key at a time": """
+        for start in range(0, 6, 1):
+            session.scalars(SOME(KEYS[start : start + 1])).all()
+    """,
+    "pieces that share a key": """
+        for start in range(0, 3, 1):
+            session.scalars(SOME(KEYS[start : start + 2])).all()
+    """,
+    "pieces of any length": """
+        for start in range(0, 6, 2):
+            session.scalars(SOME(KEYS[start : 6 - start // 2])).all()
+    """,
+}
+
+MODULE = """
+import itertools
+from types import SimpleNamespace
+
+from sqlalchemy import select
+from tests.conftest import User
+
+QUESTION = select(User.name).where(User.id == 1)
+KEYS = [1, 2, 3, 4, 5, 6]
+
+
+def _chunks(keys, size):
+    return [keys[at : at + size] for at in range(0, len(keys), size)]
+
+
+def SOME(keys):
+    return select(User).where(User.id.in_(keys))
+
+
+def _until(times):
+    asked = itertools.count(1)
+    return lambda: "u0" if next(asked) == times else "somebody else"
+
+
+def work(session, this):
+    stop = _until(3)
+{body}
+"""
+
+Findings = Callable[[str], list[Finding]]
+
+
+def _load(folder: Path, body: str) -> ModuleType:
+    path = folder / f"application_{next(_numbers)}.py"
+    path.write_text(MODULE.replace("{body}", textwrap.indent(textwrap.dedent(body), "    ")))
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(params=[False, True], ids=["in a window", "in a test"])
+def said_about(request: pytest.FixtureRequest, tmp_path: Path, session: Session) -> Findings:
+    """What is reported about the body of a function. In a window only the line that
+    sent the query is known, and in a test also the way to it."""
+
+    def run(body: str) -> list[Finding]:
+        module = _load(tmp_path, body)
+        this = SimpleNamespace(batched=module._chunks)
+
+        def test() -> None:
+            with suppress(StopIteration):
+                module.work(session, this)
+
+        with record() as spy:
+            if request.param:
+                spy.steps = TestSteps(test.__code__, lambda filename: False)
+            test()
+        assert spy.query_count >= 2
+        return spy.findings()
+
+    return run
+
+
+@pytest.mark.parametrize("body", WAITING.values(), ids=WAITING)
+def test_waiting_for_an_answer_is_left_alone(said_about: Findings, body: str) -> None:
+    assert said_about(body) == []
+
+
+@pytest.mark.parametrize("body", ASKING_AGAIN.values(), ids=ASKING_AGAIN)
+def test_asking_again_is_reported(said_about: Findings, body: str) -> None:
+    assert [finding.kind for finding in said_about(body)] == ["repeated_statement"]
+
+
+@pytest.mark.parametrize("body", SPLITTING.values(), ids=SPLITTING)
+def test_a_short_piece_of_a_list_is_left_alone(said_about: Findings, body: str) -> None:
+    assert said_about(body) == []
+
+
+@pytest.mark.parametrize("body", LISTS.values(), ids=LISTS)
+def test_a_short_list_for_each_item_is_reported(said_about: Findings, body: str) -> None:
+    assert [finding.kind for finding in said_about(body)] == ["repeated_statement"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "session.scalar(QUESTION)",
+        "for _pass in session.scalars(QUESTION).all(): pass",
+        "for _pass in session.scalars(QUESTION).all():\n    pass",
+    ],
+)
+def test_no_loop_explains_nothing(session: Session, tmp_path: Path, line: str) -> None:
+    module = _load(tmp_path, "\n".join([line] * 3))
+    with record() as spy:
+        module.work(session, None)
+    assert [finding.count for finding in spy.findings()] == [3]
+
+
+HELPER = """
+    def ask():
+        return session.scalar(QUESTION)
+
+    while ask() != stop():
+        pass
+"""
+
+
+@pytest.mark.parametrize("said_about", [True], indirect=True)
+def test_a_test_also_knows_the_way_to_the_query(said_about: Findings) -> None:
+    assert said_about(HELPER) == []
+
+
+REFRESHING = """
+    user = session.get(User, 1)
+    for _attempt in range(9):
+        session.refresh(user)
+        if user.name == stop():
+            break
+"""
+
+
+def test_an_object_refreshed_until_it_changes(said_about: Findings) -> None:
+    assert said_about(REFRESHING) == []
+
+
+def test_another_object_each_time_is_no_waiting(said_about: Findings) -> None:
+    each = REFRESHING.replace("range(9)", "[1, 2, 3]").replace(
+        "session.refresh(user)", "user = session.get(User, _attempt); session.refresh(user)"
+    )
+    kinds = {finding.kind for finding in said_about(each)}
+    assert "column_load" in kinds
+
+
+def test_an_object_refreshed_for_each_item(said_about: Findings) -> None:
+    each = REFRESHING.replace("range(9)", "[1, 2, 3]")
+    assert [finding.kind for finding in said_about(each)] == ["column_load"]
+
+
+def _sent_from(frame: AppFrame | None) -> list[QueryRecord]:
+    return [_plain_record("SELECT 1", frame, None)] * 2
+
+
+def test_a_source_that_cannot_be_read_explains_nothing(tmp_path: Path) -> None:
+    broken = tmp_path / "broken.py"
+    broken.write_text("while True:\n    ask(\n")
+    assert not waits_for_an_answer(_sent_from(None))
+    assert not waits_for_an_answer(_sent_from(AppFrame(str(broken), 1, "ask")))
+    assert not waits_for_an_answer(_sent_from(AppFrame("nowhere.py", 1, "ask")))
+
+
+def test_a_very_long_expression_is_read_like_any_other(said_about: Findings) -> None:
+    """Its tree is deeper than Python lets a function call itself."""
+    long = "total = " + " + ".join(["1"] * 1500)
+    waiting = f"""
+        while session.scalar(QUESTION) != stop():
+            {long}
+    """
+    asking = f"""
+        for _name in ("a", "b", "c", "d"):
+            {long}
+            session.scalar(QUESTION)
+    """
+    assert said_about(waiting) == []
+    assert len(said_about(asking)) == 1
+
+
+def test_code_without_a_function_has_loops_too(tmp_path: Path) -> None:
+    script = tmp_path / "script.py"
+    script.write_text("while ask():\n    pass\nask()\n")
+    assert waits_for_an_answer(_sent_from(AppFrame(str(script), 1, "<module>")))
+    assert not waits_for_an_answer(_sent_from(AppFrame(str(script), 3, "<module>")))

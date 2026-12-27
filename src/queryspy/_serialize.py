@@ -9,10 +9,10 @@ the line of the pull request that causes it.
 from __future__ import annotations
 
 import json
-import os
 from typing import Any
 
 from ._detect import Finding
+from ._frames import relative_to
 from ._hints import hint_for
 
 __all__ = ["to_dict", "to_json", "to_sarif"]
@@ -71,16 +71,6 @@ _RULES: dict[str, tuple[str, str]] = {
 }
 
 
-def _relative(path: str, root: str | None) -> str:
-    """Repo-relative path, which is what code scanning needs to place an annotation."""
-    if root is None:
-        return path
-    try:
-        return os.path.relpath(path, root)
-    except ValueError:  # pragma: no cover - only on Windows across drives
-        return path
-
-
 def to_dict(finding: Finding, *, root: str | None = None) -> dict[str, Any]:
     """One finding as a plain, JSON-safe mapping."""
     payload: dict[str, Any] = {
@@ -95,7 +85,7 @@ def to_dict(finding: Finding, *, root: str | None = None) -> dict[str, Any]:
         payload["origin"] = finding.origin
     if finding.frame is not None:
         payload["location"] = {
-            "file": _relative(finding.frame.filename, root),
+            "file": relative_to(finding.frame.filename, root),
             "line": finding.frame.lineno,
             "function": finding.frame.function,
         }
@@ -124,7 +114,7 @@ def _sarif_result(finding: Finding, root: str | None) -> dict[str, Any]:
         result["locations"] = [
             {
                 "physicalLocation": {
-                    "artifactLocation": {"uri": _relative(finding.frame.filename, root)},
+                    "artifactLocation": {"uri": relative_to(finding.frame.filename, root)},
                     "region": {"startLine": finding.frame.lineno},
                 }
             }

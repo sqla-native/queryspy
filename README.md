@@ -48,6 +48,20 @@ def test_list_users_is_two_queries(session):
         list_users(session)
 ```
 
+Or test for an N+1 by its definition: more data must not mean more queries.
+
+```python
+def test_list_users_whatever_their_number(session):
+    with assert_constant_queries() as measured:
+        with measured():
+            list_users(session)
+        add_users(session, 5)
+        with measured():
+            list_users(session)
+```
+
+[How it compares the two →](https://sqla-native.github.io/queryspy/pytest/#more-data-no-more-queries)
+
 Mark the places where an N+1 is a deliberate trade-off:
 
 ```python
@@ -58,12 +72,13 @@ def test_admin_report(session): ...
 Or, in application code, for a block you know is doing round trips on purpose:
 
 ```python
-with queryspy.ignore():
+with queryspy.ignore("lazy_load"):
     for account in accounts:
         audit(account.owner)
 ```
 
-Queries there are still counted — only detection is suppressed.
+Queries there are still counted, and other mistakes in the block are still reported. A run of
+the whole suite names the blocks that no longer hide anything.
 
 ## What it catches
 
@@ -84,7 +99,7 @@ until you name them in `queryspy_fail_on`.
 | [`unused_column`](https://sqla-native.github.io/queryspy/detectors/#unused_column) | A large column, such as the text of every article in a list, that no test ever reads |
 | [`call_in_transaction`](https://sqla-native.github.io/queryspy/detectors/#call_in_transaction) | A `requests`, `urllib3`, `httpx` or `aiohttp` call between a query and its commit, which keeps the connection and any row locks until the other side answers |
 
-[More than 300 scenarios](https://sqla-native.github.io/queryspy/scenarios/) are checked on
+[About 350 scenarios](https://sqla-native.github.io/queryspy/scenarios/) are checked on
 every change: mistakes that must be reported, and correct code that must not be. The page
 also lists what is known not to work.
 
@@ -213,6 +228,7 @@ of expiring on every reformat. Entries that stop occurring get reported, and
 | `record()` | The recording window. `spy.query_count`, `spy.findings()`. |
 | `assert_num_queries(n)` | Exactly `n` statements. |
 | `assert_max_queries(n)` | At most `n` statements. |
+| `assert_constant_queries()` | More data, and no more statements. |
 | `no_n_plus_one()` | No N+1. |
 | `no_calls_in_transaction()` | No HTTP request while a transaction is open. |
 
@@ -236,6 +252,7 @@ exception is never masked.
 | `queryspy_fail_on = lazy_load,column_load` | Fail only on the listed finding kinds |
 | `queryspy_fail_on = n_plus_one,write_loop,missing_index` | Also fail on kinds that are off by default |
 | `queryspy_test_loops = true` | Also report a repeat whose loop is in the tests |
+| `queryspy_fixtures = true` | Also check what fixtures and `setUp()` do |
 | `queryspy_capture_stacks = false` | Skip source attribution |
 | `queryspy_orm_only = true` | Report only ORM loops, as before 0.7 |
 | `queryspy` fixture | A live recorder, for tests that want to inspect queries themselves |

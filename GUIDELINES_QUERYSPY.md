@@ -145,6 +145,14 @@ why it rotted, and it is the first rule below.
   suite is a `conftest.py`, anything below a `test` or `tests` directory, and the
   test function itself. A helper in any other file counts as the application's.
 
+- **What a loop is for is read from its source** (`_purpose.py`), and only for a repeat that
+  its statements and values do not explain. It may excuse a repeat and never report one.
+  What it does not recognise, a missing file included, excuses nothing.
+
+- **What runs before a test is looked at on its own** (`_set_up.py`), only with
+  `queryspy_fixtures`, and fails the run instead of the tests behind it. It is never part of
+  a test's findings or budget.
+
 - **An unused eager load is judged over the whole suite** (`_suite.py`), and only
   when every test ran and passed. One test cannot tell. A place is the function
   that sent the query, seen through a session the suite wrote.
@@ -185,8 +193,9 @@ INSERTs preceding a SELECT, a repeated probe: a statement with no `FROM`
 and no bound parameter, such as `SELECT 1`, which cannot depend on an item, and
 the same call made twice in sequence, in a test or in the code it calls, a loop
 written in a test, pages of a
-result, chunks of one long list, a `refresh()` of what the last flush wrote, and the
-`SELECT` the ORM runs before a bulk write. For `write_loop`: one flush, many rows per
+result, chunks of one long list, one question asked until its answer changes, a
+`refresh()` of what the last flush wrote, and the `SELECT` the ORM runs before a bulk
+write. For `write_loop`: one flush, many rows per
 statement, a savepoint per row, a purge repeated until nothing is left. For
 `cartesian_load`: a chain, a scalar next to a collection, `contains_eager()`. For
 `blocking_query`: a worker thread, an async driver, `create_all()`, a query of the
@@ -234,7 +243,12 @@ the one ecosystem that already has working tools.
 - `assert_num_queries(n)` / `assert_max_queries(n)` — count **statements that
   reached the driver**, flushes included, which is what Django's
   `assertNumQueries` counts.
+- `assert_constant_queries()` — measures the same work twice or more and fails on a
+  statement that runs more often with more data. Statements are compared by shape, one by
+  one and never by their total, and the writes of one flush count once.
 - `no_n_plus_one()` — fails on any N+1.
+- `ignore(*kinds)` — keeps a block out of the findings, never out of a count. A block that hid
+  nothing in a whole run is named at the end, and fails nothing.
 - `no_calls_in_transaction()` — fails on an HTTP request sent while a transaction
   is open. The six kinds that are not an N+1 are never part of `n_plus_one` or
   `--queryspy-strict`: a suite turns them on by name, and they are recorded only
@@ -244,7 +258,8 @@ the one ecosystem that already has working tools.
 - pytest: the `queryspy` fixture, `@pytest.mark.queryspy(...)`,
   `--queryspy-strict`, the `--queryspy-baseline` options (`-update` may add
   entries, `-prune` may only remove them), and the `queryspy_budget` / `queryspy_fail_on` /
-  `queryspy_capture_stacks` / `queryspy_orm_only` / `queryspy_test_loops` ini options.
+  `queryspy_capture_stacks` / `queryspy_orm_only` / `queryspy_test_loops` /
+  `queryspy_fixtures` ini options.
   `queryspy_fail_on` (and the marker's `fail_on=`) takes `none`, `n_plus_one`,
   or a list of finding kinds; an unknown name must fail loudly rather than gate
   nothing.

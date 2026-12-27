@@ -11,6 +11,7 @@ from __future__ import annotations
 import functools
 import unittest
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from typing import Any
 
 from ._windows import outside_the_test
@@ -18,19 +19,27 @@ from ._windows import outside_the_test
 __all__ = ["has_a_context_of_its_own", "leave_out_the_set_up"]
 
 
-def _left_out(method: Callable[[], Any]) -> Callable[[], Any]:
+Check = Callable[[Any], AbstractContextManager[None]]
+"""What to put around a method that is not the test."""
+
+
+def _left_out(_method: Any) -> AbstractContextManager[None]:
+    return outside_the_test()
+
+
+def _within(check: Check, method: Callable[[], Any]) -> Callable[[], Any]:
     @functools.wraps(method)
     def around() -> Any:
-        with outside_the_test():
+        with check(method):
             return method()
 
     return around
 
 
-def _left_out_too(method: Callable[[], Any]) -> Callable[[], Any]:
+def _within_too(check: Check, method: Callable[[], Any]) -> Callable[[], Any]:
     @functools.wraps(method)
     async def around() -> None:
-        with outside_the_test():
+        with check(method):
             await method()
 
     return around
@@ -42,13 +51,14 @@ def has_a_context_of_its_own(case: object) -> bool:
     return isinstance(case, unittest.IsolatedAsyncioTestCase)
 
 
-def leave_out_the_set_up(case: object) -> None:
+def leave_out_the_set_up(case: object, check: Check = _left_out) -> None:
     """For a test case that is about to run. Each test has one of its own, so
-    nothing has to be put back."""
+    nothing has to be put back. ``check`` goes around the set-up in place of leaving it
+    out, and what cleans up is always left out."""
     if not isinstance(case, unittest.TestCase):
         return
-    for name in ("setUp", "tearDown", "doCleanups"):
-        setattr(case, name, _left_out(getattr(case, name)))
+    for name, around in (("setUp", check), ("tearDown", _left_out), ("doCleanups", _left_out)):
+        setattr(case, name, _within(around, getattr(case, name)))
     if isinstance(case, unittest.IsolatedAsyncioTestCase):
-        for name in ("asyncSetUp", "asyncTearDown"):
-            setattr(case, name, _left_out_too(getattr(case, name)))
+        for name, around in (("asyncSetUp", check), ("asyncTearDown", _left_out)):
+            setattr(case, name, _within_too(around, getattr(case, name)))

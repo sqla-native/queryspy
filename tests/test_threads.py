@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from queryspy import ignore, record
-from queryspy._windows import adopting_threads, is_ignoring, windows
+from queryspy._windows import adopting_threads, ignores, windows
 
 from .test_plugin import make_shop
 
@@ -84,13 +84,13 @@ def test_a_thread_with_a_window_of_its_own_keeps_to_it() -> None:
 
 def test_ignoring_reaches_the_threads_of_the_window() -> None:
     with record() as window, adopting_threads(window):
-        assert not _in_a_thread(is_ignoring)
+        assert not _in_a_thread(ignores)
         with ignore():
-            assert _in_a_thread(is_ignoring)
+            assert _in_a_thread(ignores)
             with ignore():
-                assert _in_a_thread(is_ignoring)
-            assert _in_a_thread(is_ignoring)
-        assert not _in_a_thread(is_ignoring)
+                assert _in_a_thread(ignores)
+            assert _in_a_thread(ignores)
+        assert not _in_a_thread(ignores)
 
 
 def test_ignoring_in_a_thread_stays_there() -> None:
@@ -100,21 +100,21 @@ def test_ignoring_in_a_thread_stays_there() -> None:
         with ignore():
             entered.set()
             leave.wait(5)
-            return is_ignoring()
+            return ignores()
 
     with record() as window, adopting_threads(window), ThreadPoolExecutor(2) as pool:
         first = pool.submit(ignoring)
         assert entered.wait(5)
-        assert not pool.submit(is_ignoring).result()
-        assert not is_ignoring()
+        assert not pool.submit(ignores).result()
+        assert not ignores()
         leave.set()
         assert first.result()
 
 
 def test_without_any_window_nothing_is_ignored_for_threads() -> None:
     with ignore():
-        assert is_ignoring()
-        assert not _in_a_thread(is_ignoring)
+        assert ignores()
+        assert not _in_a_thread(ignores)
 
 
 # ------------------------------------------------------------------------ in the plugin

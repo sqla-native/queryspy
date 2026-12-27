@@ -9,13 +9,20 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ._detect import Finding
-from ._hints import hint_for
+from ._hints import hint_for, hint_for_growth
 from ._kinds import CALL_IN_TRANSACTION
 
 if TYPE_CHECKING:
+    from ._growth import Growth
     from ._recorder import ExecutedStatement, SlowStatement
 
-__all__ = ["render_finding", "render_findings", "render_statements", "render_timing"]
+__all__ = [
+    "render_finding",
+    "render_findings",
+    "render_growth",
+    "render_statements",
+    "render_timing",
+]
 
 _MAX_SQL = 120
 _MAX_STATEMENT_LINES = 40
@@ -56,6 +63,22 @@ def render_finding(finding: Finding) -> str:
 def render_findings(findings: list[Finding]) -> str:
     """Render every finding, worst first."""
     return "\n\n".join(render_finding(finding) for finding in findings)
+
+
+def render_growth(growths: list[Growth], findings: list[Finding]) -> str:
+    """Every statement that ran more often when there was more data, with the fix of
+    the finding from the same line, if that line is one."""
+    fixes = {finding.frame: hint_for(finding) for finding in findings if finding.frame}
+    blocks = []
+    for growth in growths:
+        statement = growth.statement
+        lines = [f"{growth.before} before, {growth.after} after: {_truncate(statement.sql)}"]
+        if statement.frame is not None:
+            lines.append(f"  triggered from {statement.frame}")
+        fix = fixes.get(statement.frame) if statement.frame else None
+        lines.append(f"  fix: {fix or hint_for_growth(statement.sql)}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
 
 
 def render_timing(db_duration_ms: float, slowest: SlowStatement | None) -> str:

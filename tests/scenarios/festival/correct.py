@@ -25,7 +25,7 @@ from sqlalchemy.orm import (
 
 from queryspy import ignore
 
-from .catalogue import mistaken, silent
+from .catalogue import silent
 from .models import (
     UPCOMING,
     Actor,
@@ -359,12 +359,34 @@ def asked_to_be_quiet(session: Session) -> Any:
         return [len(show.tickets) for show in session.scalars(UPCOMING)]
 
 
-@mistaken("waiting for a value is not told from asking for each row")
+@silent
 def polled_until_it_changes(session: Session) -> Any:
     for _attempt in range(5):
         if session.scalar(text("SELECT price FROM ticket WHERE id = 1")) == 0:
             return True
     return False
+
+
+@silent
+def refreshed_until_it_changes(session: Session) -> Any:
+    ticket, attempts = session.scalars(select(Ticket).where(Ticket.id == 1)).one(), 0
+    while ticket.price and attempts < 4:
+        attempts += 1
+        session.refresh(ticket)
+    return ticket.price
+
+
+def _price(session: Session, number: int) -> int | None:
+    return session.scalar(select(Ticket.price).where(Ticket.id == number))
+
+
+@silent
+def waited_for_by_a_helper(session: Session) -> Any:
+    for _attempt in range(4):
+        price = _price(session, 1)
+        if price == 0:
+            break
+    return price
 
 
 # ------------------------------------------------------------------------ in asyncio

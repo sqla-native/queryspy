@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from ._detect import Finding
 
-__all__ = ["hint_for"]
+__all__ = ["hint_for", "hint_for_growth"]
 
 
 def _relationship_hint(finding: Finding) -> str:
@@ -57,8 +57,22 @@ _WRITE_FIXES = {
 
 
 def _write_hint(finding: Finding) -> str:
-    fix = _WRITE_FIXES.get(finding.label.split()[0], "session.execute(statement, rows)")
+    return _write_together(finding.label)
+
+
+def _write_together(statement: str) -> str:
+    fix = _WRITE_FIXES.get(statement.split()[0], "session.execute(statement, rows)")
     return f"write the rows together: {fix}"
+
+
+def hint_for_growth(sql: str) -> str:
+    """The fix for a statement that runs once for each of something."""
+    if sql.split()[0].upper() in _WRITE_FIXES:
+        return _write_together(sql.upper())
+    return (
+        "load them together: .options(selectinload(...)) for a relationship, or "
+        "select(...).where(...id.in_(ids)) for a lookup"
+    )
 
 
 def _cartesian_hint(finding: Finding) -> str:

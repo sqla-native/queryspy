@@ -28,13 +28,17 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from weakref import WeakSet
 
+from ._frames import AppFrame
+from ._kinds import KINDS
+
 if TYPE_CHECKING:
     from ._recorder import Recorder
 
 __all__ = [
+    "Ignore",
     "adopting_threads",
     "close_window",
-    "is_ignoring",
+    "ignores",
     "nobody",
     "open_window",
     "pop_ignore",
@@ -46,20 +50,30 @@ _active: ContextVar[tuple[Recorder, ...] | None] = ContextVar("queryspy_active",
 """Recorders collecting in the current context, or ``None`` where nothing is to be
 collected, not even for a window that adopts."""
 
-_ignore_depth: ContextVar[int] = ContextVar("queryspy_ignore_depth", default=0)
-"""How many nested ``ignore()`` blocks are open in this context.
 
-A depth rather than a flag so nesting composes, and a context variable for the
-same reason the active set is one: it has to follow the work, including across
-SQLAlchemy's greenlet bridge.
-"""
+@dataclass(frozen=True)
+class Ignore:
+    """One ``ignore()`` in the source, which may be entered many times."""
+
+    kinds: frozenset[str]
+    frame: AppFrame
+
+    @property
+    def is_for_everything(self) -> bool:
+        return self.kinds == frozenset(KINDS)
+
+
+_ignores: ContextVar[tuple[Ignore, ...]] = ContextVar("queryspy_ignores", default=())
+"""The ``ignore()`` blocks that are open in this context, the outermost first. A
+context variable for the same reason the active set is one: it has to follow the work,
+including across SQLAlchemy's greenlet bridge."""
 
 
 @dataclass(eq=False)
 class _Adopter:
     window: tuple[Recorder, ...]
-    ignoring: int = 0
-    """The same depth, for the threads that cannot see the variable."""
+    ignores: tuple[Ignore, ...] = ()
+    """The same blocks, for the threads that cannot see the variable."""
     paused: int = 0
     others: WeakSet[threading.Thread] = field(
         default_factory=lambda: WeakSet(threading.enumerate())
@@ -143,24 +157,27 @@ def outside_the_test() -> Iterator[None]:
             adopter.paused -= 1
 
 
-def is_ignoring() -> bool:
+def ignores() -> tuple[Ignore, ...]:
+    """The ``ignore()`` blocks that a query sent right here is in."""
     adopter = _adopter()
-    return _ignore_depth.get() > 0 or (adopter is not None and adopter.ignoring > 0)
+    return _ignores.get() + (() if adopter is None else adopter.ignores)
 
 
-def _ignore_for_threads(step: int) -> None:
-    for adopter in _adopters:
-        if adopter.window[0] in _own():
-            adopter.ignoring += step
+def _own_adopters() -> list[_Adopter]:
+    return [adopter for adopter in _adopters if adopter.window[0] in _own()]
 
 
-def push_ignore() -> int:
-    previous = _ignore_depth.get()
-    _ignore_depth.set(previous + 1)
-    _ignore_for_threads(1)
+def push_ignore(block: Ignore) -> tuple[Ignore, ...]:
+    previous = _ignores.get()
+    _ignores.set((*previous, block))
+    for adopter in _own_adopters():
+        adopter.ignores = (*adopter.ignores, block)
+    for recorder in windows():
+        recorder.entered[block] = None
     return previous
 
 
-def pop_ignore(previous: int) -> None:
-    _ignore_depth.set(previous)
-    _ignore_for_threads(-1)
+def pop_ignore(previous: tuple[Ignore, ...]) -> None:
+    _ignores.set(previous)
+    for adopter in _own_adopters():
+        adopter.ignores = adopter.ignores[:-1]

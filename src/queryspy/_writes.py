@@ -9,8 +9,9 @@ until nothing is left.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
 from contextvars import ContextVar
+from dataclasses import dataclass, field
+from functools import partial
 from itertools import count
 from typing import TYPE_CHECKING, Any
 
@@ -21,12 +22,14 @@ from sqlalchemy.sql.elements import BindParameter
 
 from ._batches import is_batched
 from ._internals import values_of_many_rows
+from ._purpose import splits_a_list
 
 if TYPE_CHECKING:
     from ._recorder import QueryRecord
 
 __all__ = [
     "describe",
+    "flush_writing",
     "is_repeated_in_flush",
     "is_single_write",
     "on_before_flush",
@@ -45,8 +48,17 @@ _QUOTES = re.compile(r"[`\"\[\]]")
 _SAVEPOINT_KEY = "_queryspy_savepoint"
 _savepoints = count(1)
 
-_flushed: ContextVar[set[str] | None] = ContextVar("queryspy_flushed", default=None)
-"""The statements the flush being run has sent, or ``None`` outside of one."""
+_flushes = count(1)
+
+
+@dataclass(frozen=True)
+class _Flush:
+    number: int = field(default_factory=lambda: next(_flushes))
+    sent: set[str] = field(default_factory=set)
+
+
+_flushing: ContextVar[_Flush | None] = ContextVar("queryspy_flushing", default=None)
+"""The flush being run, if one is."""
 
 
 def is_single_write(statement: Any, many: bool) -> bool:
@@ -68,12 +80,12 @@ def describe(sql: str) -> str:
 
 
 def on_before_flush(session: Session, flush_context: Any, instances: Any) -> None:
-    _flushed.set(set())
+    _flushing.set(_Flush())
 
 
 def on_flush_end(session: Session, context: Any) -> None:
     """After a flush, and after the rollback of one that failed."""
-    _flushed.set(None)
+    _flushing.set(None)
 
 
 def is_repeated_in_flush(sql: str) -> bool:
@@ -81,13 +93,20 @@ def is_repeated_in_flush(sql: str) -> bool:
 
     How a flush splits its rows into statements is the ORM's decision. The loop
     to report is one that flushes again and again, so a flush counts once."""
-    sent = _flushed.get()
-    if sent is None:
+    flush = _flushing.get()
+    if flush is None:
         return False
-    if sql in sent:
+    if sql in flush.sent:
         return True
-    sent.add(sql)
+    flush.sent.add(sql)
     return False
+
+
+def flush_writing(sql: str) -> int | None:
+    """Which flush sends this write, if one does. A query that runs meanwhile is not
+    the flush's: a listener of the application asked for it."""
+    flush = _flushing.get()
+    return flush.number if flush is not None and _WRITE.match(sql) else None
 
 
 def on_savepoint(conn: Connection, name: str) -> None:
@@ -114,12 +133,12 @@ def _values(record: QueryRecord) -> tuple[Any, ...]:
     return (record.sql, given, bound)
 
 
-def _in_savepoints_of_their_own(group: Sequence[QueryRecord]) -> bool:
+def _in_savepoints_of_their_own(group: list[QueryRecord]) -> bool:
     savepoints = {record.savepoint for record in group}
     return None not in savepoints and len(savepoints) == len(group)
 
 
-def _until_nothing_is_left(group: Sequence[QueryRecord]) -> bool:
+def _until_nothing_is_left(group: list[QueryRecord]) -> bool:
     """The same ``UPDATE`` or ``DELETE`` with the same values: a purge in steps.
     An ``INSERT`` adds a row every time, whatever its values."""
     if describe(group[0].sql).startswith("INSERT"):
@@ -132,9 +151,12 @@ def _until_nothing_is_left(group: Sequence[QueryRecord]) -> bool:
         return False
 
 
-def writes_on_purpose(group: Sequence[QueryRecord]) -> bool:
+def writes_on_purpose(group: list[QueryRecord]) -> bool:
     return (
         _in_savepoints_of_their_own(group)
         or _until_nothing_is_left(group)
-        or is_batched((record.statement, record.parameters) for record in group)
+        or is_batched(
+            ((record.statement, record.parameters) for record in group),
+            is_split=partial(splits_a_list, group),
+        )
     )

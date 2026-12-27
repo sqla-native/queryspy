@@ -6,6 +6,7 @@ All the context managers live in `queryspy`:
 
 ```python
 from queryspy import (
+    assert_constant_queries,  # more data, and no more statements
     assert_max_queries,  # at most n statements
     assert_num_queries,  # exactly n statements
     no_calls_in_transaction,  # no HTTP request while a transaction is open
@@ -14,13 +15,18 @@ from queryspy import (
 )
 ```
 
-Each accepts an optional `session=` to narrow ORM-level records to one session.
+Each accepts an optional `session=` to narrow ORM-level records to one session, except
+`assert_constant_queries()`, which takes nothing and gives a function to
+[measure with](pytest.md#more-data-no-more-queries).
 `record()` also accepts `capture_stacks=False`, `keep_statements=True` and
 `orm_only=True`, which records only what the ORM runs as a `SELECT`, as before
 0.7. `kinds=` names what to record besides an N+1, as a string or a list of the names in
 [Finding](#finding). `external_calls=True`, `write_loops=True` and `cartesian_loads=True`
 are the older way to name `call_in_transaction`, `write_loop` and `cartesian_load`.
 `no_n_plus_one()` accepts `threshold=`.
+
+`ignore("lazy_load", ...)` keeps a block [out of the findings](pytest.md#ignoring-a-block), for
+the kinds it names or for all of them.
 
 ## Recorder
 
@@ -75,6 +81,7 @@ AssertionError
     ├── MissingIndexError
     ├── NPlusOneError
     ├── QueryCountError
+    ├── QueryGrowthError
     ├── UnusedColumnError
     └── UnusedEagerLoadError
 ```

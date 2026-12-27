@@ -6,25 +6,30 @@ the same way it renders a failed ``assert``.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, contextmanager
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from ._detect import DEFAULT_THRESHOLD
+from ._frames import written_at
+from ._growth import grown
 from ._kinds import (
     BLOCKING_QUERY,
     CALL_IN_TRANSACTION,
     CARTESIAN_LOAD,
+    KINDS,
     MISSING_INDEX,
     N_PLUS_ONE_KINDS,
     UNUSED_COLUMN,
     UNUSED_EAGER_LOAD,
     WRITE_LOOP,
+    parse_kinds,
     requested_kinds,
 )
 from ._recorder import Recorder, _resolve_session, start, stop
-from ._report import render_findings, render_statements, render_timing
-from ._windows import pop_ignore, push_ignore
+from ._report import render_findings, render_growth, render_statements, render_timing
+from ._windows import Ignore, pop_ignore, push_ignore
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,8 +42,11 @@ __all__ = [
     "MissingIndexError",
     "NPlusOneError",
     "QueryCountError",
+    "QueryGrowthError",
     "QuerySpyError",
+    "UnusedColumnError",
     "UnusedEagerLoadError",
+    "assert_constant_queries",
     "assert_max_queries",
     "assert_num_queries",
     "ignore",
@@ -54,6 +62,10 @@ class QuerySpyError(AssertionError):
 
 class QueryCountError(QuerySpyError):
     """A query-count budget was exceeded or missed."""
+
+
+class QueryGrowthError(QuerySpyError):
+    """More data made the same code send more queries."""
 
 
 class NPlusOneError(QuerySpyError):
@@ -155,30 +167,41 @@ def record(
         stop(recorder)
 
 
-@contextmanager
-def ignore() -> Iterator[None]:
+def ignore(*kinds: str) -> AbstractContextManager[None]:
     """Suppress findings for statements issued inside the block.
 
     The escape hatch for code that is deliberately doing something queryspy
     would otherwise flag - a small admin loop, a migration script, a path where
     the round trips are known and accepted::
 
-        with queryspy.ignore():
+        with queryspy.ignore("lazy_load"):
             for account in accounts:
                 audit(account.owner)
+
+    ``kinds`` names what to suppress, with the names that ``queryspy_fail_on`` takes.
+    Anything else in the block is still reported, so name them: a block that ignores
+    everything also hides the next mistake. Without a name it is everything.
 
     Queries inside the block are **still counted**. A query that ran, ran, and a
     budget that quietly under-reported would be worse than no budget. Only
     detection is suppressed.
 
-    Blunt by design: there is no per-kind or per-relationship filtering. If you
+    A pytest run of the whole suite says which blocks did not suppress anything. If you
     want to tolerate specific known findings across a codebase, that is what a
     baseline is for; if you want to tolerate a larger number of round trips, that
     is what ``threshold`` is for.
 
     Nests, and works whether or not a window is open.
     """
-    previous = push_ignore()
+    named = parse_kinds(kinds) if kinds else frozenset(KINDS)
+    if not named:
+        raise ValueError("ignore() needs a kind to ignore; leave the name out for every kind")
+    return _ignoring(Ignore(named, written_at()))
+
+
+@contextmanager
+def _ignoring(block: Ignore) -> Iterator[None]:
+    previous = push_ignore(block)
     try:
         yield
     finally:
@@ -219,6 +242,54 @@ def assert_max_queries(
             f"expected at most {limit} quer{_y(limit)}, got {recorder.query_count}"
             + _detail(recorder)
         )
+
+
+Measured = Callable[[], AbstractContextManager[Recorder]]
+
+
+@contextmanager
+def assert_constant_queries() -> Iterator[Measured]:
+    """Assert that more data does not mean more queries.
+
+    Measure the same work with a little data and then with more::
+
+        with assert_constant_queries() as measured:
+            with measured():
+                list_users(session)
+            add_users(session, 5)
+            with measured():
+                list_users(session)
+
+    Each measured block is compared with the one before. A statement fails the
+    assertion if it ran more often, or twice where it did not run at all. A list of
+    keys in an ``IN`` may grow, and so may the rows of an ``INSERT``.
+
+    This needs no threshold and no guess about what a loop is for, so it also finds
+    what a single run cannot tell. It costs a test that adds data, and what it
+    proves is only about the code between the two.
+
+    What an ``ignore()`` block sends is left out.
+    """
+    runs: list[Recorder] = []
+
+    @contextmanager
+    def measured() -> Iterator[Recorder]:
+        with record(keep_statements=True) as recorder:
+            yield recorder
+        runs.append(recorder)
+
+    yield measured
+    if len(runs) < 2:
+        raise QuerySpyError("there is nothing to compare: measure the same work twice or more")
+    if not any(recorder.statements for recorder in runs):
+        raise QuerySpyError("no measured block sent a query, so this proves nothing")
+    for before, after in pairwise(runs):
+        growths = grown(before.statements, after.statements)
+        if growths:
+            raise QueryGrowthError(
+                f"queries grew with the data: {before.query_count}, then {after.query_count}\n\n"
+                + render_growth(growths, after.findings())
+            )
 
 
 @contextmanager

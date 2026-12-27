@@ -11,7 +11,7 @@ from typing import Any, Generic, TypeVar
 from sqlalchemy import event, func, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from .catalogue import found, mistaken, silent
+from .catalogue import found, silent
 from .market import Area, Buyer, Order, OrderLine, Product, Stall
 
 T = TypeVar("T")
@@ -266,11 +266,29 @@ def loader_that_never_waits(session: Session) -> Any:
     return [loader.later(stall.id)() for stall in session.scalars(select(Stall)).all()]
 
 
-@mistaken("a batch this small cannot be told from one list for each row")
+@silent
 def loader_with_a_largest_batch(session: Session) -> Any:
     numbers = [stall.id for stall in session.scalars(select(Stall))]
     parts = [numbers[start : start + 2] for start in range(0, len(numbers), 2)]
     return [_products_by_stall(session, part) for part in parts]
+
+
+@found(repeated_statement="FROM product WHERE product.stall_id IN")
+def a_short_list_for_each_area(session: Session) -> Any:
+    """As short as the pieces above, and one query could take all of them."""
+    areas: dict[int, list[int]] = defaultdict(list)
+    for stall in session.scalars(select(Stall)):
+        areas[stall.area_id].append(stall.id)
+    return [_products_by_stall(session, stalls) for stalls in areas.values()]
+
+
+@found(repeated_statement="FROM area")
+def the_same_area_for_each_stall(session: Session) -> Any:
+    """One answer would do for all of them, and it does not decide when to stop."""
+    return [
+        (stall.name, session.scalar(select(Area.name).where(Area.id == 1)))
+        for stall in session.scalars(select(Stall)).all()
+    ]
 
 
 # --------------------------------------------------------------- listeners and rules
