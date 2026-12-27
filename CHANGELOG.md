@@ -108,6 +108,17 @@ reported as stale: prune them with `--queryspy-baseline-prune`. It may also be m
 place in a test it already lists, which 0.11 did not report: fix it, or record it with
 `--queryspy-baseline-update`.
 
+## [0.11.1] - 2026-12-27
+
+### Fixed
+
+- **`--queryspy-baseline-update` on a part of the suite removed the entries of every test that
+  did not run.** Now only a run of the whole suite that passes removes entries. For the same
+  reason a run of a part no longer reports entries as gone, and `--queryspy-baseline-prune`
+  does nothing there.
+
+The same fix is in 0.12.0.
+
 ## [0.11.0] - 2026-12-26
 
 ### Added
@@ -603,6 +614,7 @@ Initial release.
   and listeners are registered on the class.
 
 [0.12.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.12.0
+[0.11.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.1
 [0.11.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.0
 [0.10.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.10.0
 [0.9.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.9.0
