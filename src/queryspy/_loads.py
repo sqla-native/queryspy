@@ -18,13 +18,14 @@ from sqlalchemy.orm import InstanceState, Mapper, ORMExecuteState
 
 from . import _columns, _eager, _reads
 from ._frames import AppFrame
-from ._internals import is_reload, notes_of, outermost
+from ._internals import current_path, is_reload, notes_of, outermost
 from ._kinds import UNUSED_COLUMN, UNUSED_EAGER_LOAD
 from ._reads import Load, watch_encoders
 
 __all__ = [
     "Asked",
     "Use",
+    "carry_on",
     "follow",
     "install",
     "installed",
@@ -46,6 +47,9 @@ class Asked:
     """Where the application sent it, unless nobody wants to know."""
     wanted_by: list[tuple[frozenset[str], list[Load]]]
     """The kinds each window looks for, and its list."""
+    early: list[tuple[InstanceState[Any], Any, tuple[Any, ...]]] = field(default_factory=list)
+    """What a ``subqueryload()`` brought. Its query is read before the first object of the
+    query it belongs to is made, which is when that one is looked into."""
 
     def wants(self, kind: str) -> bool:
         return any(kind in kinds for kinds, _ in self.wanted_by)
@@ -140,6 +144,15 @@ def follow(state: ORMExecuteState, asked: Asked) -> None:
     state.update_execution_options(**{_NOTE: asked})
 
 
+def carry_on(state: ORMExecuteState) -> None:
+    """Follow a query that SQLAlchemy sends to load a relationship. The one of a
+    ``subqueryload()`` has the options of the query it belongs to, and does not keep them
+    for its rows. Before SQLAlchemy 2.0.32 or so it has none, and is not followed."""
+    asked: Asked | None = state.execution_options.get(_NOTE)
+    if asked is not None:
+        follow(state, asked)
+
+
 def _begin(context: Any) -> _Followed | None:
     asked: Asked | None = context.execution_options.get(_NOTE)
     if asked is None or is_reload(context):
@@ -163,12 +176,31 @@ def _on_load(state: InstanceState[Any], context: Any, *attributes: Any) -> None:
     notes = None if query is None else notes_of(query)
     if notes is None:
         return
+    if current_path(query):
+        # A ``subqueryload()``: every other query for a relationship names the outer one.
+        asked: Asked | None = query.execution_options.get(_NOTE)
+        if asked is not None:
+            asked.early.append((state, context, attributes))
+        return
     if _NOTE not in notes:
         notes[_NOTE] = _begin(query)
     followed: _Followed | None = notes[_NOTE]
     if followed is None:
         return
-    _eager.saw(state, context, followed.relationships, nested=query is not context)
+    early = followed.asked.early
+    for loaded in early:
+        _saw(followed, *loaded)
+    early.clear()
+    _saw(followed, state, context, attributes)
+
+
+def _saw(
+    followed: _Followed,
+    state: InstanceState[Any],
+    context: Any,
+    attributes: tuple[Any, ...],
+) -> None:
+    _eager.saw(state, context, followed.relationships)
     if not attributes:
         _columns.saw(state, followed.columns_of(state.mapper))
 

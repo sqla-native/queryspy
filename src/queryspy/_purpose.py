@@ -6,9 +6,9 @@ an ``IN`` look the same whether they are the lines of one order or a small batch
 queries cannot tell. The loop around them can: one that waits decides from the answer
 whether to go on, and one that splits a list says where it cuts.
 
-This is only asked about a group that repeats and that nothing else explains, so a run
+This is only asked about a group that repeats, where the queries leave it open, so a run
 without one never reads a source file. Anything that is not recognised, a file that is
-not there included, explains nothing: the repeat is reported.
+not there included, changes nothing about what the queries say.
 """
 
 from __future__ import annotations
@@ -27,12 +27,13 @@ from ._loops import is_in_loop
 if TYPE_CHECKING:
     from ._recorder import QueryRecord
 
-__all__ = ["splits_a_list", "waits_for_an_answer"]
+__all__ = ["splits_a_list", "starts_from_each_item", "waits_for_an_answer"]
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 _LOOPS = (ast.For, ast.AsyncFor, ast.While, *_COMPREHENSIONS)
 _LEAVES = (ast.Break, ast.Return, ast.Raise)
+_ORDERED = (ast.Gt, ast.GtE, ast.Lt, ast.LtE)
 
 _ATTEMPTS = frozenset({"range", "count"})
 """What a loop goes over when it has no items, only a number of tries."""
@@ -196,6 +197,33 @@ def _splits(loop: _Loop) -> bool:
         return False
     over = [part.iter for part in getattr(node, "generators", (node,))]
     return any(_cuts(part, loop.function) for part in over)
+
+
+def _variables(node: ast.AST) -> set[str]:
+    return {part.id for part in ast.walk(node) if isinstance(part, ast.Name)}
+
+
+def _starts_from_an_item(loop: _Loop) -> bool:
+    node = loop.node
+    if isinstance(node, ast.While) or _splits(loop):
+        return False
+    parts = getattr(node, "generators", (node,))
+    if any(_called(part.iter) in _ATTEMPTS for part in parts):
+        return False
+    items = set[str]().union(*(_variables(part.target) for part in parts))
+    return any(
+        isinstance(part, ast.Compare)
+        and isinstance(part.ops[0], _ORDERED)
+        and not items.isdisjoint(_variables(part))
+        for part in _own(node)
+    )
+
+
+def starts_from_each_item(group: list[QueryRecord]) -> bool:
+    """Whether the loop around these runs of one query goes over items and asks for what
+    comes after each, or before it: the next few names after every name, say. A page is
+    asked for with the end of the one before."""
+    return all(loop is not None and _starts_from_an_item(loop) for loop in map(_loop_around, group))
 
 
 def splits_a_list(group: list[QueryRecord]) -> bool:

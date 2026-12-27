@@ -19,7 +19,7 @@ from sqlalchemy.orm import (
     with_polymorphic,
 )
 
-from .catalogue import found, missed, silent
+from .catalogue import found, silent
 from .market import (
     Area,
     Buyer,
@@ -142,7 +142,7 @@ def option_for_a_kind_that_was_not_asked_for(session: Session) -> Any:
     return [len(s.workshops) for s in stalls if isinstance(s, CraftStall)]
 
 
-@missed("what is loaded below a subqueryload() is not followed", unused_eager_load="Order.lines")
+@found(since=(2, 0, 32), unused_eager_load="Order.lines")
 def nobody_reads_what_a_subquery_brings(session: Session) -> Any:
     orders = subqueryload(Stall.orders).selectinload(Order.lines)
     return [len(stall.orders) for stall in session.scalars(STALLS.options(orders))]

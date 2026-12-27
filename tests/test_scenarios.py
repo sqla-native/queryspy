@@ -31,6 +31,8 @@ BY_THE_TESTS = {
     "test_silent_check_after_each_step": {},
     "test_found_loop_of_the_application": {"lazy_load": "Show.tickets"},
     "test_found_loop_of_the_application_in_each_pass": {"lazy_load": "Show.tickets"},
+    "test_silent_three_at_once": {},
+    "test_found_loop_of_the_application_three_at_once": {"lazy_load": "Show.tickets"},
 }
 
 
@@ -83,7 +85,7 @@ def _keeps(project: Session, name: str, expected: dict[str, str]) -> bool:
     return said.keys() == expected.keys() and all(expected[kind] in said[kind] for kind in said)
 
 
-PROMISES = {name: case.expected for name, case in SCENARIOS.items() if case.gap is None}
+PROMISES = {name: case.expected for name, case in SCENARIOS.items() if case.holds}
 
 
 @pytest.mark.parametrize(("name", "expected"), {**PROMISES, **BY_THE_TESTS}.items())

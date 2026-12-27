@@ -235,8 +235,21 @@ def test_async_calls_and_lazy_loads_follow_the_test_too(project: pytest.Pytester
 
             await asyncio.gather(one("u0"), one("u1"))
             await engine.dispose()
+
+        @pytest.mark.asyncio
+        async def test_a_loop_in_a_task(engine):
+            await create(engine)
+
+            async def both():
+                async with AsyncSession(engine) as session:
+                    for name in ("u0", "u1"):
+                        await find(session, name)
+
+            await asyncio.gather(both())
+            await engine.dispose()
     """)
-    assert outcomes(project) == {"passed": 1, "failed": 1}
+    assert outcomes(project) == {"passed": 3}
+    assert outcomes(project, "-o", "queryspy_test_loops=true") == {"passed": 1, "failed": 2}
 
 
 def test_every_kind_is_counted_per_step(project: pytest.Pytester) -> None:

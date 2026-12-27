@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator, Iterator
 
 import pytest
 import pytest_asyncio
+import sqlalchemy
 from sqlalchemy import ForeignKey, String, create_engine
 from sqlalchemy.ext.asyncio import AsyncAttrs, AsyncSession, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
@@ -15,6 +17,11 @@ pytest_plugins = ["pytester"]
 
 # A project of its own, which test_scenarios.py runs.
 collect_ignore = ["scenarios"]
+
+_SQLALCHEMY = tuple(int(part) for part in re.findall(r"\d+", sqlalchemy.__version__)[:3])
+
+SUBQUERIES_FOLLOWED = _SQLALCHEMY >= (2, 0, 32)
+"""Before that, the query of a ``subqueryload()`` does not say which one it belongs to."""
 
 
 @pytest.fixture(autouse=True)

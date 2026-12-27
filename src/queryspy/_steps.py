@@ -32,7 +32,6 @@ application did one thing each time it was asked, so nothing in it can be fixed.
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import sys
 import threading
@@ -43,8 +42,10 @@ from itertools import chain
 from types import CodeType, FrameType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from ._concurrent import Askers
 from ._frames import _greenlet_frames, call_path
 from ._loops import is_in_loop
+from ._tasks import suspended_frames
 
 if TYPE_CHECKING:
     from ._recorder import Recorder
@@ -65,38 +66,15 @@ class Step(NamedTuple):
     path: tuple[tuple[CodeType, int], ...]
     """The position of every function on the way, innermost first."""
 
+    asker: int | None = None
+    """Which of the requests, or tasks, that the test has going on at once this is for."""
+
 
 def _frame_running(code: CodeType, frame: FrameType | None) -> FrameType | None:
     """The frame running ``code`` at or above ``frame``."""
     while frame is not None and frame.f_code is not code:
         frame = frame.f_back
     return frame
-
-
-def _loop_run_by(frame: FrameType | None) -> asyncio.AbstractEventLoop | None:
-    """The event loop a thread is running, read from its stack."""
-    while frame is not None:
-        loop = frame.f_locals.get("self") if frame.f_code.co_name == "run_forever" else None
-        if isinstance(loop, asyncio.AbstractEventLoop):
-            return loop
-        frame = frame.f_back
-    return None
-
-
-def _suspended_frames(stack: FrameType | None) -> Iterator[FrameType | None]:
-    """The frames of every coroutine waiting in an event loop: the one running
-    in this thread, or else the one running in the thread ``stack`` belongs to.
-    """
-    try:
-        loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = _loop_run_by(stack)
-    for task in () if loop is None else asyncio.all_tasks(loop):
-        waiting: Any = task.get_coro()
-        while waiting is not None:
-            # A fixture that yields is an asynchronous generator, with names of its own.
-            yield getattr(waiting, "cr_frame", getattr(waiting, "ag_frame", None))
-            waiting = getattr(waiting, "cr_await", getattr(waiting, "ag_await", None))
 
 
 def _written_in(code: CodeType) -> Iterator[CodeType]:
@@ -112,13 +90,16 @@ class TestSteps:
 
     __test__ = False  # not a test class, whatever pytest makes of the name
 
-    def __init__(self, code: CodeType, is_test_file: Callable[[str], bool]) -> None:
+    def __init__(
+        self, code: CodeType, is_test_file: Callable[[str], bool], *, test_loops: bool = False
+    ) -> None:
         self._code = code
         self._waits = bool(code.co_flags & (inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR))
         self._is_test_file = is_test_file
         self._thread = threading.get_ident()
         self._frame: FrameType | None = None
         self._run = 0
+        self._askers = None if test_loops else Askers(self.is_test_code)
 
     @cached_property
     def _own(self) -> frozenset[CodeType]:
@@ -135,12 +116,17 @@ class TestSteps:
         """The step, and the way from it to the statement being run: a function
         the test calls once may itself do two things one after the other."""
         path, test = call_path(self._code)
+        # An async test that is in sight runs the statement itself. A plain one may run an
+        # event loop, with the tasks of that in between.
+        asker = None
+        if self._askers is not None and (test is None or not self._waits):
+            asker = self._askers.current(in_a_task=test is not None)
         if test is None:
             test = self._out_of_sight()
         if test is not self._frame:
             self._frame = test
             self._run += 1
-        return Step(self._run, None if test is None else test.f_lasti, path)
+        return Step(self._run, None if test is None else test.f_lasti, path, asker)
 
     def _out_of_sight(self) -> FrameType | None:
         """The frame of a test that is not above the statement being run.
@@ -176,6 +162,18 @@ class TestSteps:
             tests.append((self._code, step.offset))
         return any(is_in_loop(*place) for place in tests)
 
+    def is_written_by_the_test(self, step: Step | None) -> bool:
+        """Whether a write that repeats is the test's own: it comes back to it in a loop,
+        or nothing of the application is on the way. A factory that adds ten rows for
+        the test, one flush at a time, has the loop in a library."""
+        if self.is_asked_for_in_a_loop(step):
+            return True
+        return (
+            step is not None
+            and step.path != ()
+            and all(self.is_test_code(code) for code, _ in step.path)
+        )
+
     def is_test_code(self, code: CodeType) -> bool:
         return code in self._own or self._is_test_file(code.co_filename)
 
@@ -183,6 +181,7 @@ class TestSteps:
         """Let go of the frame, and of every local variable it keeps alive: one of
         them is often the recorder that holds this object."""
         self._frame = None
+        self._askers = None
 
     def _find(self) -> FrameType | None:
         # Never this function's own frame: a local that refers to it is a cycle,
@@ -193,8 +192,7 @@ class TestSteps:
             found = _frame_running(self._code, stack)
             if found is not None:
                 return found
-        suspended = _suspended_frames(owner)
-        return next((f for f in suspended if f is not None and f.f_code is self._code), None)
+        return next((f for f in suspended_frames(owner) if f.f_code is self._code), None)
 
 
 def code_of(function: Any) -> CodeType | None:
@@ -222,7 +220,7 @@ def following(
     if code is None:
         yield
         return
-    recorder.steps = TestSteps(code, is_test_file)
+    recorder.steps = TestSteps(code, is_test_file, test_loops=test_loops)
     recorder.test_loops = test_loops
     try:
         yield

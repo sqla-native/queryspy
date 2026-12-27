@@ -292,7 +292,7 @@ def neighbour_after_each(session: Session) -> Any:
     return [session.scalars(after.where(Ticket.id > number)).first() for number in numbers]
 
 
-@missed("going through a text key in order looks like paging", repeated_statement="FROM show")
+@found(repeated_statement="FROM show")
 def names_after_each(session: Session) -> Any:
     after = select(Show.title).order_by(Show.title).limit(3)
     titles = session.scalars(select(Show.title).order_by(Show.title)).all()

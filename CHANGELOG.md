@@ -68,6 +68,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repeat, nor are the two looks SQLAlchemy takes at a one-to-one relationship when it gets a
   new object.
 
+- **Requests that a test sends at the same time are no longer reported as a repeat**, and
+  neither are tasks that the test itself waits for: `asyncio.gather()`, task groups, clients in
+  a thread pool. Nor are requests that a helper of the tests sends one after the other through
+  `TestClient`. What one request or task repeats still is, and so is a `gather()` of the
+  application. `queryspy_test_loops = true` brings the old behaviour back.
+- `write_loop` leaves out rows that a library writes for the test with nothing of the
+  application on the way, such as those of a factory.
+
 - **The same query asked until its answer changes is no longer reported**: polling, `refresh()`
   in a loop that waits, and a queue read until it is empty. queryspy reads the source of the loop,
   and one that goes over items is still a repeat.
@@ -77,6 +85,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The next few rows after each item, sorted by a text, were taken for pages and missed.
 - **A second place with the same N+1 was not reported.** When one test or one request repeated
   the same thing in two functions, only the one that repeated more was named, and a baseline
   entry for it hid the other. Each is a finding of its own now.
@@ -92,9 +101,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Upgrading
 
-A baseline may list loops that were in tests. They are reported as stale: prune them with
-`--queryspy-baseline-prune`. It may also be missing a second place in a test it already lists,
-which 0.11 did not report: fix it, or record it with `--queryspy-baseline-update`.
+A baseline may list loops that were in tests, or requests sent at the same time. They are
+reported as stale: prune them with `--queryspy-baseline-prune`. It may also be missing a second
+place in a test it already lists, which 0.11 did not report: fix it, or record it with
+`--queryspy-baseline-update`.
 
 ## [0.11.0] - 2026-12-26
 

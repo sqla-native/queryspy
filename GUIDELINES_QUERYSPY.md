@@ -57,6 +57,13 @@ why it rotted, and it is the first rule below.
   - works on the oldest and the newest SQLAlchemy. CI also tries the development branch
     every week, so a change is known before it is released
 
+- **What a test has going on at once is told apart by the request, then by the task**
+  (`_concurrent.py`). A request is known by the `scope` of ASGI or the `environ` of WSGI on
+  the way to the statement, which are standards. A task counts only when code of the test
+  waits for it: one the application started is where many an N+1 is. `asyncio` does not
+  document what a task waits for before Python 3.14, so that is read from what `gather()`
+  and the task groups keep. Whatever is not recognised counts together, as it did before.
+
 - **HTTP clients are the one thing queryspy wraps** (`_clients.py`), only for
   `call_in_transaction`, only while a window asks for it, and one documented
   method per client where the client has one. None of them has a hook that covers
@@ -146,8 +153,9 @@ why it rotted, and it is the first rule below.
   test function itself. A helper in any other file counts as the application's.
 
 - **What a loop is for is read from its source** (`_purpose.py`), and only for a repeat that
-  its statements and values do not explain. It may excuse a repeat and never report one.
-  What it does not recognise, a missing file included, excuses nothing.
+  its statements and values do not explain. It may excuse a repeat, or take back the excuse
+  of looking like pages when the loop compares with its own item. It never reports anything
+  by itself. What it does not recognise, a missing file included, changes nothing.
 
 - **What runs before a test is looked at on its own** (`_set_up.py`), only with
   `queryspy_fixtures`, and fails the run instead of the tests behind it. It is never part of
@@ -192,15 +200,17 @@ Every one of these must stay silent: a single query, `selectinload`,
 INSERTs preceding a SELECT, a repeated probe: a statement with no `FROM`
 and no bound parameter, such as `SELECT 1`, which cannot depend on an item, and
 the same call made twice in sequence, in a test or in the code it calls, a loop
-written in a test, pages of a
+written in a test, requests that a test sends at the same time and tasks that it waits
+for, pages of a
 result, chunks of one long list, one question asked until its answer changes, a
 `refresh()` of what the last flush wrote, and the `SELECT` the ORM runs before a bulk
 write. For `write_loop`: one flush, many rows per
-statement, a savepoint per row, a purge repeated until nothing is left. For
+statement, a savepoint per row, a purge repeated until nothing is left, rows that a factory
+writes with nothing of the application on the way. For
 `cartesian_load`: a chain, a scalar next to a collection, `contains_eager()`. For
 `blocking_query`: a worker thread, an async driver, `create_all()`, a query of the
 test's own. For `missing_index`: any other filter with an index, an `OR`, a boolean or
-an enum, a `LIMIT` over an indexed order, a view. For `unused_eager_load`: a
+an enum, a column named like one, a `LIMIT` over an indexed order, a view. For `unused_eager_load`: a
 relationship of the mapping, `contains_eager()`, an empty collection, a read for one
 row, a run of part of the suite. For
 `call_in_transaction`: a call
