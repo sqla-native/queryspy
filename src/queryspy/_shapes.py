@@ -34,7 +34,11 @@ _TOKENS = re.compile(
 def shape_of(sql: str) -> str:
     """``sql`` without its values, nor how many there are: a list of ten keys and one
     of a thousand is the same query, and so is an ``INSERT`` of ten rows."""
-    bound = _BOUND.sub("?", normalize_literals(sql))
+    return _without_counts(normalize_literals(sql))
+
+
+def _without_counts(sql: str) -> str:
+    bound = _BOUND.sub("?", sql)
     return _ROWS.sub("(?)", _LIST.sub("?", bound))
 
 
@@ -72,6 +76,9 @@ def _without_columns(sql: str) -> str:
 
 
 def snapshot_line(sql: str) -> str:
-    """``SELECT ... FROM user WHERE user.id = ?``"""
-    plain = _QUOTED.sub(lambda match: match[1] or match[2] or match[3], shape_of(sql))
+    """``SELECT ... FROM user WHERE user.id = ?``
+
+    A number keeps its sign, as in the lines that tests already hold."""
+    shape = _without_counts(normalize_literals(sql, signs=True))
+    plain = _QUOTED.sub(lambda match: match[1] or match[2] or match[3], shape)
     return _SAVEPOINT.sub(r"\1", _without_columns(plain))

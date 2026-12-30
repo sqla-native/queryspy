@@ -39,7 +39,7 @@ WORDS = st.sampled_from(["db", "s", "t", "u", "owner_id", "t1", "Order"])
 ODD_WORDS = st.sampled_from(["db.s", "my s", "from", "x.y.z", "(", "JOIN s.t"])
 QUOTES = st.sampled_from(['"{}"', "`{}`", "[{}]"])
 NAMES = WORDS | st.builds(str.format, QUOTES, WORDS | ODD_WORDS)
-VALUES = st.sampled_from([":owner_id_1", "?", "42", "2.5", "'db.s.t.x'", "'it''s'"])
+VALUES = st.sampled_from([":owner_id_1", "?", "42", "2.5", "-4", "-?", "'db.s.t.x'", "'it''s'"])
 
 
 @st.composite

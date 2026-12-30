@@ -373,6 +373,7 @@ async def test_asynchronous_code(async_session: AsyncSession) -> None:
         ),
         ("SELECT a FROM t WHERE id IN (@p1, @p2)", "SELECT a FROM t WHERE id IN (?)"),
         ("SELECT a FROM t WHERE id IN (1, 2, 3)", "SELECT a FROM t WHERE id IN (?)"),
+        ("SELECT a FROM t WHERE id IN (-1, 2, -3)", "SELECT a FROM t WHERE id IN (?)"),
         (
             "SELECT a FROM t WHERE (a, b) IN ((?, ?), (?, ?))",
             "SELECT a FROM t WHERE (a, b) IN ((?))",

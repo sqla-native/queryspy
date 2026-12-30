@@ -36,7 +36,18 @@ USERS = User.__table__
         ("SELECT * FROM t WHERE id = 5", "SELECT * FROM t WHERE id = ?"),
         ("SELECT * FROM t WHERE v > 3.25", "SELECT * FROM t WHERE v > ?"),
         ("SELECT * FROM t WHERE v > 1e10", "SELECT * FROM t WHERE v > ?"),
-        ("SELECT * FROM t WHERE v = -4", "SELECT * FROM t WHERE v = -?"),
+        # a sign is part of the value, and a minus between two values is not
+        ("SELECT * FROM t WHERE v = -4", "SELECT * FROM t WHERE v = ?"),
+        ("SELECT * FROM t WHERE v=-4.5e-3", "SELECT * FROM t WHERE v=?"),
+        ("SELECT * FROM t WHERE v IN (-1, -2,-3)", "SELECT * FROM t WHERE v IN (?, ?,?)"),
+        ("SELECT * FROM t WHERE v between -5 and -1", "SELECT * FROM t WHERE v between ? and ?"),
+        ("SELECT * FROM t LIMIT -1", "SELECT * FROM t LIMIT ?"),
+        ("SELECT a - 4, a -4, a-4 FROM t", "SELECT a - ?, a -?, a-? FROM t"),
+        ("SELECT a - -4, 3*-4 FROM t", "SELECT a - ?, ?*? FROM t"),
+        ("SELECT brand -4 FROM t", "SELECT brand -? FROM t"),
+        ("SELECT a FROM t WHERE v = --4", "SELECT a FROM t WHERE v = --?"),
+        ("SELECT \"a = -4\", '= -4' FROM t", 'SELECT "a = -4", ? FROM t'),
+        ("SELECT * FROM t WHERE v = -:v", "SELECT * FROM t WHERE v = -:v"),
         ("SELECT * FROM t WHERE n = 'ann'", "SELECT * FROM t WHERE n = ?"),
         ("SELECT * FROM t WHERE n = 'o''neil'", "SELECT * FROM t WHERE n = ?"),
         ("SELECT * FROM t WHERE n = ''", "SELECT * FROM t WHERE n = ?"),
@@ -86,6 +97,20 @@ def test_a_baseline_written_with_a_literal_still_matches(tmp_path: object) -> No
 
 
 @pytest.mark.parametrize(
+    ("before", "now"),
+    [
+        ("SELECT a FROM t WHERE id = -?", "SELECT a FROM t WHERE id = ?"),
+        ("SELECT a FROM t WHERE v IN (-?, ?,-?)", "SELECT a FROM t WHERE v IN (?, ?,?)"),
+        ("SELECT a FROM t WHERE v BETWEEN -? AND -?", "SELECT a FROM t WHERE v BETWEEN ? AND ?"),
+        ("SELECT a -? FROM t", "SELECT a -? FROM t"),
+    ],
+)
+def test_a_baseline_written_with_a_sign_still_matches(before: str, now: str) -> None:
+    assert canonical_label(before) == now
+    assert canonical_label(now) == now
+
+
+@pytest.mark.parametrize(
     ("sql", "is_read"),
     [
         ("SELECT 1", True),
@@ -93,6 +118,15 @@ def test_a_baseline_written_with_a_literal_still_matches(tmp_path: object) -> No
         ("   \n SELECT 1", True),
         ("(SELECT 1) UNION (SELECT 2)", True),
         ("WITH x AS (SELECT 1) SELECT * FROM x", True),
+        ("WITH x AS (SELECT 1), y AS (SELECT 2) (SELECT * FROM x)", True),
+        ("(WITH x AS (SELECT 1) SELECT * FROM x)", True),
+        ("WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone", True),
+        ("WITH x AS (SELECT ')' AS \"UPDATE\") SELECT * FROM x FOR UPDATE", True),
+        ("WITH x AS (SELECT 1) -- UPDATE\n SELECT * FROM x", True),
+        ("WITH x AS (SELECT 1", True),
+        ("WITH x AS (SELECT 1) UPDATE t SET a = 1", False),
+        ("with recursive x(n) as (select 1) insert into t select n from x", False),
+        ("WITH x AS (SELECT ')') /* ( SELECT */ DELETE FROM t", False),
         ("UPDATE t SET a = 1", False),
         ("INSERT INTO t VALUES (1)", False),
         ("DELETE FROM t", False),

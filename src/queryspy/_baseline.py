@@ -54,7 +54,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from ._detect import Finding, normalize_literals
+from ._detect import BEFORE_A_SIGN, Finding, normalize_literals
 from ._frames import relative_to
 
 __all__ = [
@@ -76,13 +76,17 @@ __all__ = [
 _ALIAS = re.compile(r' AS (?:"[^"]*"|`[^`]*`|\[[^\]]*\]|\w+)')
 
 
+# Up to 0.13.1 a label kept the sign of a number: ``id = -?``.
+_SIGN = re.compile(rf"({BEFORE_A_SIGN})-\?")
+
+
 def canonical_label(label: str) -> str:
     """``label`` with every ``AS <alias>`` removed and literals replaced by ``?``.
 
     The aliases are rendering, not identity: SQLAlchemy 2.0 writes
     ``SELECT project.id AS project_id`` where 2.1 writes ``SELECT project.id``.
     """
-    return normalize_literals(_ALIAS.sub("", label))
+    return _SIGN.sub(r"\1?", normalize_literals(_ALIAS.sub("", label)))
 
 
 # A name as the dialects write one: bare, "double", `backtick` or [bracket].

@@ -23,6 +23,7 @@ from sqlalchemy.sql.elements import BindParameter
 from ._batches import is_batched
 from ._internals import values_of_many_rows
 from ._purpose import goes_in_rounds, splits_a_list, starts_from_each_item
+from ._sql import write_after_ctes
 
 if TYPE_CHECKING:
     from ._recorder import QueryRecord
@@ -66,7 +67,8 @@ def is_single_write(statement: Any, many: bool) -> bool:
     if many or values_of_many_rows(statement):
         return False
     if isinstance(statement, (str, TextClause)):
-        return _WRITE.match(str(statement)) is not None
+        sql = str(statement)
+        return _WRITE.match(sql) is not None or write_after_ctes(sql) is not None
     return bool(getattr(statement, "is_dml", False))
 
 
@@ -141,7 +143,8 @@ def _in_savepoints_of_their_own(group: list[QueryRecord]) -> bool:
 def _until_nothing_is_left(group: list[QueryRecord]) -> bool:
     """The same ``UPDATE`` or ``DELETE`` with the same values: a purge in steps.
     An ``INSERT`` adds a row every time, whatever its values."""
-    if describe(group[0].sql).startswith("INSERT"):
+    sql = group[0].sql
+    if describe(sql).startswith("INSERT") or write_after_ctes(sql) == "INSERT":
         return False
     first, *rest = map(_values, group)
     try:

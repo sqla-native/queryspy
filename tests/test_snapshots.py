@@ -30,6 +30,7 @@ __all__ = ["project"]
         ('SELECT 1 FROM "two words"', 'SELECT ... FROM "two words"'),
         ("SELECT a.b FROM a WHERE a.b[1] = 1", "SELECT ... FROM a WHERE a.b[1] = ?"),
         ("SELECT now()", "SELECT now()"),
+        ("SELECT a.b FROM a WHERE a.b = -4", "SELECT ... FROM a WHERE a.b = -?"),
         ("SELECT (SELECT max(b.x) FROM b) AS m FROM a", "SELECT ... FROM a"),
         ("SELECT extract(year FROM a.at) FROM a", "SELECT ... FROM a"),
         ("SELECT coalesce((SELECT 1), 2)", "SELECT coalesce((SELECT ?), ?)"),
