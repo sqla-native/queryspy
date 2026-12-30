@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, bindparam, create_engine, select, text, tuple_
+from sqlalchemy import Engine, bindparam, create_engine, or_, select, text, tuple_
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.pool import StaticPool
 
@@ -79,6 +79,10 @@ DELIBERATE = {
     "chunks of one list": [_in(range(1, 51)), _in(range(51, 101)), _in(range(101, 121))],
     "chunks, the short one first": [_in(range(101, 121)), _in(range(1, 51)), _in(range(51, 101))],
     "one chunk and the rest": [_in(range(1, 51)), _in(range(51, 61))],
+    "chunks of one list that the query names twice": [
+        select(Address.id).where(or_(Address.id.in_(keys), Address.user_id.in_(keys)))
+        for keys in (range(1, 51), range(51, 101), range(101, 121))
+    ],
     "chunks of composite keys": [
         select(User.id).where(tuple_(User.id, User.name).in_([(n, "x") for n in ids]))
         for ids in (range(1, 51), range(51, 101))
@@ -121,7 +125,7 @@ LOOPS = {
         _in(range(51, 101)).where(User.id > 2),
     ],
     "two lists that both change": [
-        _in(range(n, n + 50)).where(User.id.in_(range(n, n + 50))) for n in (1, 51)
+        _in(range(n, n + 50)).where(User.id.in_(range(n + 1, n + 51))) for n in (1, 51)
     ],
     "text says nothing about its values": [
         text("SELECT id FROM user LIMIT :size OFFSET :start").bindparams(size=10, start=n)

@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.4] - 2026-12-30
+
+### Fixed
+
+- One list loaded in chunks is no longer reported when the statement names the list twice, as in
+  `or_(T.a.in_(chunk), T.b.in_(chunk))`.
+
 ## [0.11.3] - 2026-12-27
 
 ### Fixed
@@ -533,6 +540,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.11.4]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.4
 [0.11.3]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.3
 [0.11.2]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.2
 [0.11.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.11.1

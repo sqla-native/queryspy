@@ -126,8 +126,11 @@ def _is_chunked(runs: list[_Values]) -> bool:
     """One list of keys, cut into pieces of one size with a shorter one left."""
     if not _all_equal((run.limit, run.offset, run.bounds) for run in runs):
         return False
-    changing = [keys for keys in zip(*(run.lists for run in runs), strict=True)]
-    changing = [keys for keys in changing if not _all_equal(keys)]
+    changing: list[tuple[Any, ...]] = []
+    for keys in zip(*(run.lists for run in runs), strict=True):
+        # ``a IN (...) OR b IN (...)`` with one list for both is one list all the same.
+        if not _all_equal(keys) and keys not in changing:
+            changing.append(keys)
     if len(changing) != 1:
         return False
     chunks = changing[0]
