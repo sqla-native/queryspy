@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-30
+
 ### Changed
 
 - **A negative number written into the SQL is a value like any other.** A loop that sends
@@ -708,6 +710,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.14.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.14.0
 [0.13.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.13.1
 [0.13.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.13.0
 [0.12.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.12.1
