@@ -19,7 +19,8 @@ from typing import Any
 
 import pytest
 
-from ._detect import Finding
+from ._detect import DEFAULT_THRESHOLD, Finding
+from ._excuses import Excused
 from ._frames import is_library_code, relative_to
 from ._recorder import Recorder
 from ._steps import code_of, following
@@ -56,6 +57,8 @@ class SetUps:
     found: list[Finding] = field(default_factory=list)
     hiding: list[tuple[str, bool]] = field(default_factory=list)
     """Every ``ignore()`` on the way, and whether it hid something."""
+    excused: list[Excused] = field(default_factory=list)
+    """What repeats and is not reported, for how it looks."""
 
     @contextmanager
     def check(self, function: Any) -> Iterator[None]:
@@ -75,7 +78,8 @@ class SetUps:
         self._note(recorder, f"{relative_to(code.co_filename, self.root)}::{code.co_qualname}")
 
     def _note(self, recorder: Recorder, origin: str) -> None:
-        said = [replace(finding, origin=origin) for finding in recorder.findings()]
+        found = recorder.findings_and(self.excused, threshold=DEFAULT_THRESHOLD)
+        said = [replace(finding, origin=origin) for finding in found]
         self.found = once_each([*self.found, *said])
         judged = recorder.judged_ignores()
         self.hiding.extend((says(block, self.root), of_use) for block, of_use in judged.items())

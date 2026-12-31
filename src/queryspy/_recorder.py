@@ -54,6 +54,7 @@ from ._detect import (
     detect_writes,
     ignores_of_use,
 )
+from ._excuses import Excused
 from ._frames import AppFrame, application_codes, calling_frame, capture_app_frame, direct_caller
 from ._indexes import unindexed_filter
 from ._internals import UNKNOWN, refreshed_by, refreshed_object
@@ -172,7 +173,7 @@ class QueryRecord:
 
     parameters: Any = field(default=None, repr=False)
     """The values passed next to the statement, if any. Compared by
-    ``is_batched`` to tell paging from a loop, and never reported."""
+    ``batched_as`` to tell paging from a loop, and never reported."""
 
     parent: Any = field(default=None, repr=False)
     """Which object a lazy load or a column load is for, by its identity in the database."""
@@ -277,17 +278,26 @@ class Recorder:
 
     def findings(self, *, threshold: int = DEFAULT_THRESHOLD) -> list[Finding]:
         """Every problem visible in what has been recorded so far, worst first."""
+        return self.findings_and(None, threshold=threshold)
+
+    def findings_and(self, excused: list[Excused] | None, *, threshold: int) -> list[Finding]:
+        """The same, with what a rule left out for how it looks added to ``excused``."""
         by_step = self.steps is not None
         reads = [*self.orm_records, *self.core_records]
         return [
             *detect(
-                reads, threshold=threshold, by_step=by_step, asked_for=self._asked_for_in_a_loop
+                reads,
+                threshold=threshold,
+                by_step=by_step,
+                asked_for=self._asked_for_in_a_loop,
+                excused=excused,
             ),
             *detect_writes(
                 self.write_records,
                 threshold=threshold,
                 by_step=by_step,
                 asked_for=self._written_by_the_test,
+                excused=excused,
             ),
             *detect_cartesian(self.cartesian_records),
             *detect_events(self.event_records),
