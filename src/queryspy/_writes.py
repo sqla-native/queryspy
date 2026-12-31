@@ -21,11 +21,11 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.elements import BindParameter
 
-from ._batches import batched_as
+from ._batches import batched_as, writes_many_rows
 from ._excuses import Excuse
 from ._internals import UNKNOWN, is_flushing, savepoint_name, values_of_many_rows
 from ._purpose import goes_in_rounds, goes_over_items, splits_a_list, starts_from_each_item
-from ._sql import write_after_ctes
+from ._sql import COMMENTS, write_after_ctes
 
 if TYPE_CHECKING:
     from ._recorder import QueryRecord
@@ -42,7 +42,8 @@ __all__ = [
 ]
 
 _WRITE = re.compile(
-    r"\s*(INSERT|UPDATE|DELETE|MERGE|REPLACE)\s+(?:(?:INTO|FROM)\s+)?([^\s(]+)", re.IGNORECASE
+    COMMENTS + r"(INSERT|UPDATE|DELETE|MERGE|REPLACE)\s+(?:(?:INTO|FROM)\s+)?([^\s(]+)",
+    re.IGNORECASE,
 )
 
 _QUOTES = re.compile(r"[`\"\[\]]")
@@ -172,12 +173,17 @@ def _until_nothing_is_left(group: list[QueryRecord]) -> bool:
 
 
 def writes_on_purpose(group: list[QueryRecord]) -> Excuse | None:
-    if _in_savepoints_of_their_own(group) or _until_nothing_is_left(group):
+    runs = [(record.statement, record.parameters) for record in group]
+    if (
+        _in_savepoints_of_their_own(group)
+        or _until_nothing_is_left(group)
+        or writes_many_rows(runs)
+    ):
         return Excuse.CERTAIN
     if goes_in_rounds(group):
         return Excuse.ROUNDS
     return batched_as(
-        ((record.statement, record.parameters) for record in group),
+        runs,
         is_split=partial(splits_a_list, group),
         is_per_item=partial(starts_from_each_item, group),
         goes_over_items=partial(goes_over_items, group),

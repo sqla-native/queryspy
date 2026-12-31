@@ -242,6 +242,36 @@ def keys_in_parts(session: Session) -> Any:
     return found_
 
 
+@silent
+def keys_in_parts_written_into_the_text(session: Session) -> Any:
+    numbers = [str(number) for number in range(1, 151)]
+    found_: list[Any] = []
+    for part in _pages(numbers, 50):
+        some = text(f"SELECT code FROM ticket WHERE id IN ({', '.join(part)})")
+        found_ += session.scalars(some)
+    return found_
+
+
+@found(repeated_statement="SELECT code FROM ticket WHERE id IN (...)")
+def list_of_any_length_written_into_the_text(session: Session) -> Any:
+    """What each buyer has in the basket. The text is another one for every length."""
+    baskets = ("1, 2", "3", "4, 5, 6", "7, 8")
+    return [
+        session.scalars(text(f"SELECT code FROM ticket WHERE id IN ({basket})")).all()
+        for basket in baskets
+    ]
+
+
+@silent
+def pairs_of_keys_in_parts(session: Session) -> Any:
+    keys = [(number, f"T{number}") for number in range(1, 151)]
+    both = tuple_(Ticket.id, Ticket.code)
+    return [
+        session.scalars(select(Ticket.price).where(both.in_(part))).all()
+        for part in _pages(keys, 50)
+    ]
+
+
 @found(repeated_statement="FROM ticket WHERE ticket.show_id IN")
 def list_of_two_for_each(session: Session) -> Any:
     """Lists that overlap are no parts of one list."""

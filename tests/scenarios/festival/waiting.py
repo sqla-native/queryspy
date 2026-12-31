@@ -328,3 +328,45 @@ async def executor_of_the_event_loop(session: AsyncSession) -> Any:
 
     loop = asyncio.get_running_loop()
     return [await loop.run_in_executor(None, name, number) for number in (1, 2, 3)]
+
+
+# ------------------------------------------------------------------- rounds and waiting
+
+
+@silent
+def waited_until_it_was_sent(session: Session) -> int:
+    """The answer has a name of its own by the time that it decides."""
+    asked = 0
+    while True:
+        result = session.execute(select(Order.state).where(Order.id == 1))
+        state = result.scalars().one()
+        if state == "sent":
+            return asked
+        asked += 1
+        if asked == 3:
+            session.execute(update(Order).where(Order.id == 1).values(state="sent"))
+
+
+@silent
+def worker_that_can_be_stopped(session: Session) -> list[Any]:
+    stopping = threading.Event()
+    latest = 0
+    seen: list[Any] = []
+    while not stopping.wait(0.001):
+        some = session.scalars(select(Ticket.id).where(Ticket.id > latest)).all()
+        seen += some
+        latest += 5
+        if len(seen) > 100 or not some:
+            stopping.set()
+    return seen
+
+
+@found(repeated_statement="FROM genre")
+def asked_again_for_each_one_left(session: Session) -> None:
+    """The way out is an error. It is not what the loop waits for."""
+    left = [1, 2, 3, 4]
+    while left:
+        number = left.pop()
+        genre = session.scalar(select(Genre.name).order_by(Genre.id).limit(1))
+        if genre is None:
+            raise LookupError(number)

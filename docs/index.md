@@ -22,7 +22,7 @@ Queries often live in functions of their own, with the loop somewhere else. Then
   triggered from app/queries.py:9 in user_by_id()
   in the loop at app/reports.py:34 in monthly_report()
   SELECT user.id, user.name FROM user WHERE user.id = :id_1
-  fix: fetch User in one statement - e.g. select(...).where(...id.in_(ids)) - instead of one query per item
+  fix: fetch User in one statement - e.g. select(...).where(user.id.in_(ids)) - instead of one query per item
 ```
 
 ## Install
@@ -78,8 +78,9 @@ It is built on `do_orm_execute`, the event SQLAlchemy 2.0 added, which says when
 lazy load. Two checks that are off by default need more, and the
 [design notes](design.md#the-one-patch) say what they replace, and for how long.
 
-[About 350 scenarios](scenarios.md) are checked on every change, and the ones that
-do not work yet are listed next to the others.
+[About 360 scenarios](scenarios.md) are checked on every change, and the ones that
+do not work yet are listed next to the others. The rules for pages, chunks and ranges are
+also [modelled and proved in Lean](scenarios.md#what-is-proved). Most of queryspy is not.
 
 !!! info "Not a profiler"
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from sqlalchemy import bindparam, delete, event, func, insert, select, text, update
+from sqlalchemy import bindparam, case, delete, event, func, insert, select, text, update
 from sqlalchemy.dialects.sqlite import insert as upsert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
@@ -47,6 +47,36 @@ def driver_insert_per_row(session: Session) -> None:
 def upsert_per_row(session: Session) -> None:
     for name in _names():
         session.execute(upsert(Genre).values(name=name).on_conflict_do_nothing())
+
+
+@found(write_loop="INSERT genre")
+def tagged_text_insert_per_row(session: Session) -> None:
+    for name in _names():
+        session.execute(
+            text("/* import */ INSERT INTO genre (name) VALUES (:name)"), {"name": name}
+        )
+
+
+@silent
+def text_insert_of_several_rows(session: Session) -> None:
+    names = [*_names(6)]
+    for first, second in zip(names[::2], names[1::2], strict=True):
+        session.execute(
+            text("INSERT INTO genre (name) VALUES (:first), (:second)"),
+            {"first": first, "second": second},
+        )
+
+
+@silent
+def an_amount_for_each_product(session: Session) -> None:
+    """One statement for each part of the list, with a value of its own for every row."""
+    for start in range(1, 7, 2):
+        amounts = {number: number * 10 for number in (start, start + 1)}
+        session.execute(
+            update(PRODUCTS)
+            .where(PRODUCTS.c.id.in_(amounts))
+            .values(amount=case(amounts, value=PRODUCTS.c.id))
+        )
 
 
 @found(write_loop="UPDATE product")

@@ -108,7 +108,7 @@ def test_a_baseline_written_with_a_literal_still_matches(tmp_path: object) -> No
     ("before", "now"),
     [
         ("SELECT a FROM t WHERE id = -?", "SELECT a FROM t WHERE id = ?"),
-        ("SELECT a FROM t WHERE v IN (-?, ?,-?)", "SELECT a FROM t WHERE v IN (?, ?,?)"),
+        ("SELECT a FROM t WHERE v IN (-?, ?,-?)", "SELECT a FROM t WHERE v IN (...)"),
         ("SELECT a FROM t WHERE v BETWEEN -? AND -?", "SELECT a FROM t WHERE v BETWEEN ? AND ?"),
         ("SELECT a -? FROM t", "SELECT a -? FROM t"),
     ],
@@ -116,6 +116,38 @@ def test_a_baseline_written_with_a_literal_still_matches(tmp_path: object) -> No
 def test_a_baseline_written_with_a_sign_still_matches(before: str, now: str) -> None:
     assert canonical_label(before) == now
     assert canonical_label(now) == now
+
+
+@pytest.mark.parametrize(
+    "lists",
+    [
+        ("(?, ?, ?)", "(?)"),
+        ("(1, 2)", "(-3)"),
+        ("(:id_1, :id_2)", "( :id_1 )"),
+        ("(%s,%s)", "(%(a)s)"),
+        ("($1::INTEGER, $2::INTEGER)", "($1::INTEGER)"),
+        ("((?, 'x'), (?, 'y'))", "((?, 'x'))"),
+        ("(VALUES (?, ?), (?, ?))", "(VALUES (?, ?))"),
+    ],
+)
+def test_a_list_of_any_length_is_the_same_statement(lists: tuple[str, str]) -> None:
+    for keys in lists:
+        assert canonical_label(f"DELETE FROM t WHERE v IN {keys} AND b = ?") == (
+            "DELETE FROM t WHERE v IN (...) AND b = ?"
+        )
+
+
+def test_an_array_of_any_length_is_the_same_statement() -> None:
+    for keys in ("1", "1, 2", "?,?", "-1, 2", "1, -2"):
+        label = f"SELECT a FROM t WHERE v = ANY(ARRAY[{keys}]) AND b = ARRAY[1, 2]"
+        assert canonical_label(label) == (
+            "SELECT a FROM t WHERE v = ANY(ARRAY[...]) AND b = ARRAY[?, ?]"
+        )
+
+
+@pytest.mark.parametrize("rest", ["IN (SELECT a FROM u)", "IN (?, a)", "IN (__[POSTCOMPILE_v_1])"])
+def test_what_is_no_list_of_values_stays(rest: str) -> None:
+    assert canonical_label(f"SELECT a FROM t WHERE v {rest}") == f"SELECT a FROM t WHERE v {rest}"
 
 
 @pytest.mark.parametrize(
@@ -128,7 +160,13 @@ def test_a_baseline_written_with_a_sign_still_matches(before: str, now: str) -> 
         ("WITH x AS (SELECT 1) SELECT * FROM x", True),
         ("WITH x AS (SELECT 1), y AS (SELECT 2) (SELECT * FROM x)", True),
         ("(WITH x AS (SELECT 1) SELECT * FROM x)", True),
-        ("WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone", True),
+        ("WITH gone AS (DELETE FROM t RETURNING *) SELECT * FROM gone", False),
+        ("WITH new AS ( insert into t values (1) returning a) SELECT a FROM new", False),
+        ("/* a */ -- b\n WITH x AS (SELECT 1) MERGE INTO t USING x ON a = 1", False),
+        ("WITH merge AS (SELECT 1) SELECT * FROM merge", True),
+        ("WITH a AS (SELECT 1), replace (x, y) AS (SELECT 1, 2) SELECT * FROM a", True),
+        ("WITH a AS (SELECT (delete) FROM t), b (update) AS (SELECT 1) SELECT * FROM a", True),
+        ("WITH a AS (SELECT * FROM t FOR UPDATE) SELECT replace(b, 'x', 'y') FROM a", True),
         ("WITH x AS (SELECT ')' AS \"UPDATE\") SELECT * FROM x FOR UPDATE", True),
         ("WITH x AS (SELECT 1) -- UPDATE\n SELECT * FROM x", True),
         ("WITH x AS (SELECT 1", True),

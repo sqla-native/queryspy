@@ -5,13 +5,15 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from sqlalchemy import DDL, Engine, delete, event, insert, literal, select, text, update
+from sqlalchemy import DDL, Engine, case, delete, event, insert, literal, select, text, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from queryspy import Recorder, ignore, record
+from queryspy._batches import writes_many_rows
+from queryspy._writes import is_single_write
 
 from .conftest import Address, Member, Team, User
 
@@ -128,6 +130,36 @@ def _driver_sql_after_a_cte(session: Session) -> None:
         )
 
 
+def _text_with_a_tag(session: Session) -> None:
+    for n in (1, 2, 3):
+        session.execute(text(f"/* jobs: ** */ DELETE FROM address WHERE id = {n}"))
+
+
+def _text_with_a_short_list_for_each(session: Session) -> None:
+    for ids in ("1", "2, 3", "4, 5, 6"):
+        session.execute(text(f"DELETE FROM address WHERE id IN ({ids})"))
+
+
+def _one_kind_or_the_other_for_each(session: Session) -> None:
+    for n in (1, 2, 3):
+        name = case((User.bio == "a", "x"), (User.bio == "b", "y"))
+        one = update(User).where(User.id == n, User.bio.in_(["a", "b"]))
+        session.execute(one.values(name=name))
+
+
+def _delete_two_pairs_for_each(session: Session) -> None:
+    pairs = "(VALUES (:user, :first), (:user, :first + 1))"
+    for n in (1, 2, 3):
+        session.execute(
+            text(f"DELETE FROM address WHERE (user_id, id) IN {pairs}"), {"user": n, "first": n}
+        )
+
+
+def _insert_the_same_row_after_a_comment(session: Session) -> None:
+    for _ in range(3):
+        session.execute(text("-- name: add_team\nINSERT INTO team (name) VALUES ('same')"))
+
+
 LOOPS: dict[str, tuple[Work, str]] = {
     "update": (_update_each, "UPDATE user"),
     "update, another value each": (_update_each_to_its_own_value, "UPDATE user"),
@@ -139,6 +171,11 @@ LOOPS: dict[str, tuple[Work, str]] = {
     "upsert": (_upsert_each, "INSERT team"),
     "text": (_text_each, "UPDATE user"),
     "text with the value in it": (_text_with_the_value_in_it, "DELETE address"),
+    "text with a tag before it": (_text_with_a_tag, "DELETE address"),
+    "text with a list of any length": (_text_with_a_short_list_for_each, "DELETE address"),
+    "pairs of keys for each": (_delete_two_pairs_for_each, "DELETE address"),
+    "equal rows, after a comment": (_insert_the_same_row_after_a_comment, "INSERT team"),
+    "one of two names": (_one_kind_or_the_other_for_each, "UPDATE user"),
     "driver SQL": (_driver_sql_each, "REPLACE team"),
     "text after a CTE": (_text_after_a_cte, "write"),
     "insert after a CTE, equal rows": (_insert_the_same_row_after_a_cte, "write"),
@@ -176,6 +213,34 @@ def _many_rows_per_statement(session: Session) -> None:
     for start in (100, 200, 300):
         rows = [{"id": start + n, "name": "x"} for n in range(5)]
         session.execute(insert(Team).values(rows))
+
+
+def _many_rows_in_text(session: Session) -> None:
+    for n in (100, 200, 300):
+        rows = "(:id, 'x'), -- and the next\n (:id + 1, 'y')"
+        session.execute(text(f"INSERT INTO team (id, name) -- two\nVALUES {rows}"), {"id": n})
+
+
+def _many_rows_for_the_driver(session: Session) -> None:
+    for n in (100, 200, 300):
+        session.connection().exec_driver_sql(
+            "INSERT INTO team VALUES (?, 'x'), (?, 'y')", (n, n + 1)
+        )
+
+
+def _a_name_for_each_key(session: Session) -> None:
+    for n in (1, 3, 5):
+        names = {n: "x", n + 1: "y"}
+        session.execute(
+            update(User).where(User.id.in_(names)).values(name=case(names, value=User.id)),
+            execution_options={"synchronize_session": False},
+        )
+
+
+def _text_in_chunks(session: Session) -> None:
+    for start in (0, 50, 100):
+        ids = ", ".join(map(str, range(start, start + 50)))
+        session.execute(text(f"UPDATE user SET name = 'x' WHERE id IN ({ids})"))
 
 
 def _driver_executemany(session: Session) -> None:
@@ -254,6 +319,10 @@ DELIBERATE = [
     _one_flush_of_many_statements,
     _executemany,
     _many_rows_per_statement,
+    _many_rows_in_text,
+    _many_rows_for_the_driver,
+    _a_name_for_each_key,
+    _text_in_chunks,
     _driver_executemany,
     _update_in_chunks,
     _delete_in_short_chunks,
@@ -270,6 +339,107 @@ DELIBERATE = [
 @pytest.mark.parametrize("work", DELIBERATE)
 def test_a_loop_with_a_reason_is_not(session: Session, work: Work) -> None:
     assert _run(session, work) == []
+
+
+PAIRS = "(VALUES (:a, :b), (:c, :d))"
+
+ROWS = {
+    "a table of values": f"INSERT INTO t SELECT * FROM {PAIRS} AS v (a, b)",
+    "a CTE of values": f"WITH v (a, b) AS {PAIRS} INSERT INTO t SELECT a, b FROM v",
+    "written by a CTE": (
+        "WITH n AS (INSERT INTO t VALUES (:a, :b), (:c, :d) RETURNING a) SELECT a FROM n"
+    ),
+    "with ROW, as MySQL has it": "INSERT INTO t (a, b) VALUES ROW(:a, :b), ROW (:c, :d)",
+    "a column named values": "INSERT INTO t (values, b) VALUES (:a, :b), (:c, :d)",
+    "a column named values, in quotes": 'INSERT INTO t ("values", b) VALUES (:a, :b), (:c, :d)',
+    "a table named values": "INSERT INTO values (a, b) VALUES (:a, :b), (:c, :d)",
+    "an upsert": "INSERT INTO t VALUES (:a, :b), (:c, :d) ON DUPLICATE KEY UPDATE b = VALUES(b)",
+    "an update from values": f"UPDATE t SET b = v.b FROM {PAIRS} AS v (a, b) WHERE t.a = v.a",
+    "a delete with values": f"DELETE FROM t USING {PAIRS} AS v (a, b) WHERE t.a = v.a",
+    "a merge with values": (
+        f"MERGE INTO t USING {PAIRS} AS v (a, b) ON t.a = v.a "
+        "WHEN NOT MATCHED THEN INSERT (a, b) VALUES (v.a, v.b)"
+    ),
+    "a bracket in a string": "INSERT INTO t VALUES (:a || ')', :b), /* ( */ (:c, :d)",
+}
+
+ONE_ROW = {
+    "one row": "INSERT INTO t (a, b) VALUES (:a, :b)",
+    "one row of two composites": "INSERT INTO t (a, b) VALUES (ROW(:a, :b), ROW(:c, :d))",
+    "one row of an upsert": (
+        "INSERT INTO t VALUES (:a, 1) ON DUPLICATE KEY UPDATE a = VALUES(a), b = VALUES(b)"
+    ),
+    "no row at all": "INSERT INTO t (a, values) SELECT :a, 1",
+    "a string that looks like rows": "UPDATE t SET b = 'VALUES (1), (2)' WHERE a = :a",
+    "a fixed table next to it": "WITH k (v) AS (VALUES (1), (2)) INSERT INTO t (a) VALUES (:a)",
+    "a fixed table to look things up": (
+        "WITH k (v) AS (VALUES (1), (2)) UPDATE t SET b = 1 WHERE a = :a AND b IN (SELECT v FROM k)"
+    ),
+    "a filter": "UPDATE t SET b = :b WHERE a = :a AND (b, c) IN (VALUES (:c, 1), (:d, 2))",
+    "a check": "INSERT INTO t SELECT :a WHERE (:b, 1) IN (VALUES (1, 2), (3, 4))",
+}
+
+
+def _runs(sql: str, *runs: dict[str, object]) -> list[tuple[object, object]]:
+    return [(text(sql), run) for run in runs]
+
+
+FOUR = [{name: n * 4 + k for k, name in enumerate("abcd")} for n in range(3)]
+
+
+@pytest.mark.parametrize("sql", ROWS.values(), ids=ROWS)
+def test_several_rows_in_the_text_are_written_together(sql: str) -> None:
+    assert is_single_write(text(sql), False)
+    assert writes_many_rows(_runs(sql, *FOUR))
+
+
+@pytest.mark.parametrize("sql", ONE_ROW.values(), ids=ONE_ROW)
+def test_two_values_in_the_text_can_be_one_row(sql: str) -> None:
+    assert not writes_many_rows(_runs(sql, *FOUR))
+
+
+UNNEST = (
+    "INSERT INTO t (a, b) SELECT * FROM UNNEST(CAST(:a AS INTEGER[]), CAST(:b AS VARCHAR(9)[]))"
+)
+
+
+def test_arrays_make_a_row_for_each_of_their_values() -> None:
+    assert writes_many_rows(_runs(UNNEST, *({"a": [n, n + 1], "b": ["x", "y"]} for n in range(3))))
+    assert not writes_many_rows(_runs(UNNEST, *({"a": [n], "b": ["x"]} for n in range(3))))
+    tags = "INSERT INTO t (a, b) SELECT unnest(:a), :b"
+    assert not writes_many_rows(_runs(tags, *({"a": [n], "b": ["x", "y"]} for n in range(3))))
+    for keys in ("IN (SELECT unnest(:a))", "= ANY /* a */ (SELECT /* b */ unnest(:a))"):
+        chosen = f"DELETE FROM t WHERE a {keys}"
+        assert not writes_many_rows(_runs(chosen, *({"a": [n, n + 9]} for n in range(3))))
+    each = "UPDATE t SET b = 1 WHERE a = :a AND b IN (SELECT unnest(:b))"
+    assert not writes_many_rows(_runs(each, *({"a": n, "b": ["x", "y"]} for n in range(3))))
+
+
+def test_a_value_for_each_key_of_an_update() -> None:
+    def run(*keys: int, kinds: tuple[int, ...] = ()) -> tuple[object, object]:
+        statement = update(User).where(User.id.in_(keys))
+        statement = statement.where(User.name.in_(kinds)) if kinds else statement
+        return statement.values(name=case(dict.fromkeys(keys, "x"), value=User.id)), None
+
+    assert writes_many_rows([run(1, 2), run(3, 4), run(5, 6)])
+    assert not writes_many_rows([run(1, 2), run(2, 3)])
+    assert not writes_many_rows([run(1), run(2)])
+    assert not writes_many_rows([run(1, 2, kinds=(1, 2)), run(3, 4, kinds=(1, 2))])
+    plain = [
+        (update(User).where(User.id.in_(keys)).values(name="x"), None) for keys in ((1, 2), (3, 4))
+    ]
+    assert not writes_many_rows(plain)
+
+
+def test_values_that_cannot_be_compared_are_not_several_rows() -> None:
+    class Undecided:
+        def __eq__(self, other: object) -> bool:
+            raise ValueError
+
+        __hash__ = None  # type: ignore[assignment]
+
+    sql = "INSERT INTO t SELECT :a, x FROM (VALUES (1), (2)) AS v (x)"
+    assert not writes_many_rows(_runs(sql, {"a": Undecided()}, {"a": Undecided()}))
 
 
 def test_a_flush_that_failed_does_not_hide_the_loop_after_it(session: Session) -> None:

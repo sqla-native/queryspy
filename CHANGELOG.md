@@ -6,6 +6,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **The `fix:` line goes by the shape of the query.** A repeat that had the same values every
+  time says to run it once. A count or a sum for each item says to group, the newest row of each
+  to number the rows, an `EXISTS` to ask once which have any, an upsert not to use `add_all()`,
+  and the columns of a subclass to use `selectin_polymorphic()`. The column whose value is another
+  one each time is named: `select(...).where(address.user_id.in_(ids))`.
+
+### Fixed
+
+- **Waiting for an answer is recognised in more of the ways to write it:** when the answer gets
+  another name before it decides, as in `jobs = result.scalars().all()` and `if not jobs: break`,
+  when the loop goes on with `continue` until it is there, and in a `match`.
+- **A worker that pauses with an event** is one that sleeps between its rounds:
+  `while not stopping.wait(5)`.
+- **A helper called `iter_chunks` or `in_batches`** cuts a list like one called `chunks`.
+- **Chunks in SQL written by hand** are left alone: `IN (1, 2, ...)`, `IN (:a, :b, ...)`, pairs
+  of keys, and arrays in `= ANY(...)`, the last one in Core as well.
+- **`write_loop` left out writes of several rows only when they were Core.** It now knows a
+  `VALUES` list with several rows in `text()` and in SQL for the driver, `unnest()` of arrays,
+  and an `UPDATE` with a `CASE` that has a value for each key.
+- **A loop over items by number**, `for n in range(len(orders))`, or by `orders.pop()` until none
+  is left, no longer passes for a number of attempts. A baseline can gain entries from this.
+- **Lists of different lengths written into the SQL** are one statement, so a loop with a list
+  for each item is found. Its label says `IN (...)`. Older baselines still match.
+- **A write after a comment**, as in `/* job */ DELETE ...`, is seen, and a `--` comment in `text()`
+  no longer hides what follows it. It is left out of the label, so a baseline entry with one
+  comes back as new. A write inside of a CTE that a
+  `SELECT` returns the rows of is a `write_loop` and no longer a `repeated_statement`.
+
 ## [0.16.1] - 2026-12-31
 
 ### Fixed

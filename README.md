@@ -21,7 +21,7 @@ Queries often live in functions of their own, with the loop somewhere else. Then
   triggered from app/queries.py:9 in user_by_id()
   in the loop at app/reports.py:34 in monthly_report()
   SELECT user.id, user.name FROM user WHERE user.id = :id_1
-  fix: fetch User in one statement - e.g. select(...).where(...id.in_(ids)) - instead of one query per item
+  fix: fetch User in one statement - e.g. select(...).where(user.id.in_(ids)) - instead of one query per item
 ```
 
 ## Install
@@ -109,7 +109,7 @@ until you name them in `queryspy_fail_on`.
 | [`unused_column`](https://sqla-native.github.io/queryspy/detectors/#unused_column) | A large column, such as the text of every article in a list, that no test ever reads |
 | [`call_in_transaction`](https://sqla-native.github.io/queryspy/detectors/#call_in_transaction) | A `requests`, `urllib3`, `httpx` or `aiohttp` call between a query and its commit, which keeps the connection and any row locks until the other side answers |
 
-[About 350 scenarios](https://sqla-native.github.io/queryspy/scenarios/) are checked on
+[About 360 scenarios](https://sqla-native.github.io/queryspy/scenarios/) are checked on
 every change: mistakes that must be reported, and correct code that must not be. The page
 also lists what is known not to work.
 
@@ -288,6 +288,14 @@ findings, query budgets, and
 [more checks](https://sqla-native.github.io/queryspy/detectors/#turning-the-others-on) to turn on.
 
 Not here: Django and Peewee. Older SQLAlchemy than 2.0 is not supported either.
+
+## Checked with proofs
+
+When a repeat is left alone is the hard part of a tool like this. The rules for pages, chunks and
+ranges, how a loop is told from code that only jumps back, and what a baseline tolerates are
+modelled in [Lean 4](https://github.com/sqla-native/queryspy-proofs), a language for proofs that a machine checks. Writing the proofs turned up
+errors that no test had, and each is fixed or listed as a limit. They cover these parts and not the
+whole of queryspy: [what is proved, and what is not](https://sqla-native.github.io/queryspy/scenarios/#what-is-proved).
 
 ## What it does not do
 

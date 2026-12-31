@@ -6,16 +6,31 @@ to stay a finding: telling the two apart is the whole point.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, and_, bindparam, create_engine, or_, select, text, tuple_
+from sqlalchemy import (
+    ARRAY,
+    Engine,
+    Integer,
+    and_,
+    any_,
+    bindparam,
+    create_engine,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+    tuple_,
+)
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.pool import StaticPool
 
 from queryspy import record
-from queryspy._batches import is_one_question
+from queryspy._batches import batched_as, is_one_question, key_of_the_items
+from queryspy._excuses import Excuse
 
 from .conftest import Address, Base, User
 
@@ -90,6 +105,10 @@ def _text(rest: str, *runs: dict[str, Any]) -> list[Any]:
         statement.bindparams(**{key: value for key, value in run.items() if f":{key}" in rest})
         for run in runs
     ]
+
+
+def _keys(keys: Iterable[object]) -> str:
+    return ", ".join(map(str, keys))
 
 
 DELIBERATE = {
@@ -172,6 +191,31 @@ DELIBERATE = {
     "chunks of one list, in text": _text(
         "WHERE id IN :ids", {"ids": list(range(1, 51))}, {"ids": list(range(51, 70))}
     ),
+    "chunks of one list, written into the text": [
+        text(f"SELECT id FROM user WHERE id IN ({_keys(range(start, start + 50))})")
+        for start in (1, 51, 101)
+    ],
+    "chunks of one list, with a name for each key, and a shorter one": [
+        text(
+            f"SELECT id FROM user WHERE id IN ({_keys(f':k{n}' for n in range(size))})"
+        ).bindparams(**{f"k{n}": start + n for n in range(size)})
+        for start, size in ((1, 50), (51, 50), (101, 7))
+    ],
+    "chunks of one list of pairs, written into the text": [
+        text(f"SELECT id FROM user WHERE (id, name) IN (VALUES {pairs})")
+        for pairs in (_keys(f"({n}, 'x')" for n in range(start, start + 50)) for start in (1, 51))
+    ],
+    "chunks of one list of pairs, with one left": [
+        text(f"SELECT id FROM user WHERE (id, name) IN (VALUES {pairs})")
+        for pairs in (
+            _keys(f"({n}, 'x')" for n in range(start, end))
+            for start, end in ((1, 51), (51, 101), (101, 102))
+        )
+    ],
+    "chunks of one list of pairs": [
+        select(User.id).where(tuple_(User.id, User.name).in_([(n + k, "x") for k in range(50)]))
+        for n in (1, 51, 101)
+    ],
     "chunks of one list that the query names twice": [
         select(Address.id).where(or_(Address.id.in_(keys), Address.user_id.in_(keys)))
         for keys in (range(1, 51), range(51, 101), range(101, 121))
@@ -308,6 +352,40 @@ LOOPS = {
         for n in (0, 10, 20)
     ],
     "text with a list for every item": _text("WHERE id IN :ids", {"ids": [1, 2]}, {"ids": [3, 4]}),
+    "text with a list of its own length for every item": [
+        text(f"SELECT id FROM user WHERE id IN ({_keys(range(n))})") for n in (1, 2, 3)
+    ],
+    "text with a short list for every item, written into it": [
+        text(f"SELECT id FROM user WHERE id IN ({n}, {n + 1})") for n in (1, 3, 5)
+    ],
+    "text with long lists that share a key": [
+        text(f"SELECT id FROM user WHERE id IN ({_keys(range(start, start + 50))})")
+        for start in (1, 50, 99)
+    ],
+    "text with a long list for every name": [
+        text(f"SELECT id FROM user WHERE name = 'u{n}' AND id IN ({_keys(range(n, n + 50))})")
+        for n in (0, 50, 100)
+    ],
+    "text that leaves out a long list for every item": [
+        text(f"SELECT id FROM user WHERE id NOT IN ({_keys(range(start, start + 50))})")
+        for start in (1, 51, 101)
+    ],
+    "text with one pair for every item": [
+        text(f"SELECT id FROM user WHERE (id, name) IN (VALUES ({n}, 'x'))") for n in (1, 2, 3)
+    ],
+    "text with long lists that share a pair": [
+        text(
+            f"SELECT id FROM user WHERE (id, name) IN "
+            f"(VALUES {_keys(f'({n}, 1)' for n in range(start, end))})"
+        )
+        for start, end in ((1, 51), (51, 101), (50, 51))
+    ],
+    "text with pairs of its own for every item": [
+        text(f"SELECT id FROM user WHERE (id, name) IN (VALUES (:id, 'x'), ({n}, 'y'))").bindparams(
+            id=n + 1
+        )
+        for n in (1, 3, 5)
+    ],
     "text with no page at all": _text("WHERE id > :start", *_starts(0, 10, 20)),
 }
 
@@ -397,7 +475,64 @@ class _Undecided:
         raise ValueError("neither equal nor different")
 
 
+KEYS_OF_ARRAYS: dict[str, Callable[[Any], Any]] = {
+    "any_()": lambda keys: select(User.id).where(User.id == any_(literal(keys, ARRAY(Integer)))),
+    "func.any()": lambda keys: select(User.id).where(User.id == func.any(keys)),
+    "text": lambda keys: text("SELECT id FROM t WHERE id = ANY(:ids)").bindparams(ids=keys),
+    "text with a type": lambda keys: text(
+        "SELECT id FROM t WHERE id = ANY (CAST(:ids AS INTEGER[]))"
+    ).bindparams(ids=keys),
+    "text with the array in it": lambda keys: text(
+        f"SELECT id FROM t WHERE id = ANY(ARRAY[{_keys(keys)}])"
+    ),
+    "text with a table of the array": lambda keys: text(
+        "SELECT t.id FROM t JOIN unnest(:ids) AS key ON t.id = key"
+    ).bindparams(ids=keys),
+}
+
+OTHER_ARRAYS: dict[str, Callable[[Any], Any]] = {
+    "not equal": lambda keys: select(User.id).where(User.id != any_(literal(keys, ARRAY(Integer)))),
+    "greater, in text": lambda keys: text("SELECT id FROM t WHERE id >= ANY(:ids)").bindparams(
+        ids=keys
+    ),
+    "a function of the same row": lambda keys: select(User.id).where(User.id == func.all(keys)),
+    "tags": lambda keys: text("SELECT id FROM t WHERE tags @> :ids").bindparams(ids=keys),
+    "in text, left out": lambda keys: text("SELECT id FROM t WHERE id <> ALL(:ids)").bindparams(
+        ids=keys
+    ),
+}
+
+
+def _how(statement: Callable[[Any], Any], size: int, step: int) -> Excuse | None:
+    """The rules alone: SQLite has no arrays. The code around does not split a list."""
+    runs = [(statement(list(range(n, n + size))), None) for n in range(0, 3 * step, step)]
+    return batched_as(runs, lambda: False, lambda: False, lambda: True)
+
+
+@pytest.mark.parametrize("statement", KEYS_OF_ARRAYS.values(), ids=KEYS_OF_ARRAYS)
+def test_chunks_in_arrays(statement: Callable[[Any], Any]) -> None:
+    assert _how(statement, 50, 50) is Excuse.CHUNKS
+    assert _how(statement, 3, 3) is None
+    assert _how(statement, 50, 49) is None
+
+
+@pytest.mark.parametrize("statement", OTHER_ARRAYS.values(), ids=OTHER_ARRAYS)
+def test_an_array_for_something_else_is_no_chunk(statement: Callable[[Any], Any]) -> None:
+    assert _how(statement, 50, 50) is None
+
+
 def test_values_that_cannot_be_compared_are_not_one_question() -> None:
     statement = text("SELECT id FROM user WHERE id = :id")
     assert not is_one_question([(statement, {"id": _Undecided()}), (statement, {"id": 1})])
     assert not is_one_question([("SELECT ?", None)] * 2)
+
+
+def test_the_column_that_says_whose_rows_a_run_wants() -> None:
+    lookup = text("SELECT id FROM user WHERE name = 'x' AND id = :id")
+    runs = [(lookup, {"id": n}) for n in (1, 2, 2)]
+    assert key_of_the_items(runs) == "id"
+    assert key_of_the_items(runs[1:]) is None
+    assert key_of_the_items([]) is None
+    # One of them compares something more, or a value that cannot be compared.
+    assert key_of_the_items([*runs, (text("SELECT id FROM user WHERE id = 1"), None)]) is None
+    assert key_of_the_items([(lookup, {"id": _Undecided()}), (lookup, {"id": 1})]) is None

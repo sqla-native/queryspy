@@ -38,7 +38,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from ._batches import batched_as, is_one_question
+from ._batches import batched_as, is_one_question, key_of_the_items
 from ._excuses import Excuse, Excused
 from ._kinds import CALL_IN_TRANSACTION, CARTESIAN_LOAD, KINDS, WRITE_LOOP
 from ._loads import Use, uses
@@ -51,7 +51,7 @@ from ._purpose import (
     waits_for_an_answer,
 )
 from ._reads import Load
-from ._sql import render
+from ._sql import render, same_lists
 from ._writes import describe, writes_on_purpose
 
 if TYPE_CHECKING:
@@ -85,7 +85,7 @@ higher default would let a two-item collection slip through unreported."""
 # What a minus follows when it is a sign: an operator or a word that a value comes after.
 # Behind a name, a value or a bracket it takes one from the other.
 BEFORE_A_SIGN = (
-    r"(?:[=<>(,+*/%]\s*|-\s+|(?i:\b(?:SELECT|WHERE|AND|OR|NOT|BETWEEN|LIKE|IN|IS"
+    r"(?:[=<>(\[,+*/%]\s*|-\s+|(?i:\b(?:SELECT|WHERE|AND|OR|NOT|BETWEEN|LIKE|IN|IS"
     r"|WHEN|THEN|ELSE|LIMIT|OFFSET|BY|RETURNING))\s+)"
 )
 # One token at a time: a quoted identifier (kept as it is), a string literal, or
@@ -159,10 +159,21 @@ class Finding:
     origin: str | None = None
     """Where this finding came from, when something upstream knows - the pytest
     plugin fills in the test node id. Detection never sets it."""
+    same_values: bool = False
+    """Whether a repeated statement was given the same values every time, so that one run
+    would do."""
+    key: str | None = None
+    """The column that a repeated statement compared with another value in each run, as the
+    SQL names it."""
+
+
+def _runs(group: list[QueryRecord]) -> list[tuple[Any, Any]]:
+    return [(record.statement, record.parameters) for record in group]
 
 
 def _build(kind: str, label: str, group: list[QueryRecord]) -> Finding:
     first = group[0]
+    runs = _runs(group) if kind == "repeated_statement" else []
     return Finding(
         kind=kind,
         label=label,
@@ -172,6 +183,8 @@ def _build(kind: str, label: str, group: list[QueryRecord]) -> Finding:
         entity=first.entity,
         uselist=first.uselist,
         loop=_loop(first),
+        same_values=bool(runs) and is_one_question(runs),
+        key=key_of_the_items(runs),
     )
 
 
@@ -348,7 +361,7 @@ def _once_or_in_rounds(group: list[QueryRecord]) -> Excuse | None:
 def _on_purpose(group: list[QueryRecord]) -> Excuse | None:
     """Whether one statement repeats because the work is done that way: a page or a
     piece of a list at a time, or until its answer changes."""
-    runs = [(record.statement, record.parameters) for record in group]
+    runs = _runs(group)
     batched = batched_as(
         runs,
         lambda: splits_a_list(group),
@@ -369,11 +382,15 @@ def _waits_for_one_object(group: list[QueryRecord]) -> Excuse | None:
     return Excuse.ANSWER if is_one and waits_for_an_answer(group) else _in_rounds(group)
 
 
+def _text_key(sql: str) -> str:
+    return same_lists(normalize_literals(sql))
+
+
 def _statement_key(record: QueryRecord) -> str | None:
     if record.is_eager_load:
         return None
     sql = record.sql
-    return None if is_probe(sql) else normalize_literals(sql)
+    return None if is_probe(sql) else _text_key(sql)
 
 
 def detect(
@@ -417,9 +434,7 @@ def detect_writes(
 
 
 def _writes_of(repeats: _Repeats) -> list[Finding]:
-    return repeats.find(
-        WRITE_LOOP, lambda record: normalize_literals(record.sql), writes_on_purpose
-    )
+    return repeats.find(WRITE_LOOP, lambda record: _text_key(record.sql), writes_on_purpose)
 
 
 def ignores_of_use(

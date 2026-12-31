@@ -7,6 +7,8 @@ sees "11 queries" still has to go and work out what to do; a developer who sees
 
 from __future__ import annotations
 
+import re
+
 from ._detect import Finding
 
 __all__ = ["hint_for", "hint_for_growth"]
@@ -22,21 +24,76 @@ def _relationship_hint(finding: Finding) -> str:
     return f".options(selectinload({target}))"
 
 
+# The key of the row, which a refresh reads again and a deferred column does not.
+_WHERE_THE_KEY = re.compile(r" WHERE (?P<key>[\w.\"`]+) = [^ ]+$")
+_OTHER_NAME = re.compile(r" AS [\w\"`]+")
+_ONLY_IN_ITS_OWN_TABLE = re.compile(r" WHERE [^ ]+ = [\w.\"`]+$")
+
+
 def _column_hint(finding: Finding) -> str:
     entity = finding.entity or "the model"
-    # A deferred column and an attribute refreshed after commit produce the same
-    # signature at the event level, so name both causes rather than guess.
+    # SQLAlchemy 2.0 gives some of them another name, and 2.1 does not.
+    columns = _OTHER_NAME.sub("", finding.sql.partition(" FROM ")[0])
+    where = _WHERE_THE_KEY.search(finding.sql)
+    if where is not None and columns == f"SELECT {where['key']}":
+        return (
+            f"session.refresh() with the name of a relationship loads it for one {entity}: "
+            f"load it with the query, .options(selectinload({entity}.<the relationship>))"
+        )
+    if where is not None and f"{where['key']}," in f"{columns},":
+        return (
+            f"if {entity} is read after a commit, use sessionmaker(expire_on_commit=False); if "
+            f"the code calls session.refresh(), read the rows again in one query with "
+            f".execution_options(populate_existing=True)"
+        )
+    if where is None and _ONLY_IN_ITS_OWN_TABLE.search(finding.sql):
+        return (
+            f"{entity} has columns in a table of its own: load them with the query, "
+            f".options(selectin_polymorphic(<the base class>, [{entity}]))"
+        )
+    # These look the same at the event level, so name every cause rather than guess.
     return (
         f"if {entity} defers this column, load it with .options(undefer(...)); "
         f"if these are refreshes after a commit, use "
-        f"sessionmaker(expire_on_commit=False)"
+        f"sessionmaker(expire_on_commit=False); if the database fills it in on each write, set "
+        f"eager_defaults=True in __mapper_args__"
     )
 
 
+_NO_QUOTES = str.maketrans("", "", '"`')
+_AGGREGATE = re.compile(
+    r"SELECT (?:\w+\()*(count|sum|min|max|avg)\((?!.* GROUP BY )", re.IGNORECASE
+)
+_EXISTS = re.compile(r"SELECT \(?EXISTS\b", re.IGNORECASE)
+_FIRST_FEW = re.compile(r" ORDER BY .* (?:LIMIT|FETCH FIRST)\b", re.IGNORECASE)
+
+
 def _repeated_hint(finding: Finding) -> str:
+    if finding.same_values:
+        return (
+            "it had the same values every time: run it once, before the loop, and hand the "
+            "answer on"
+        )
+    column = finding.key and finding.key.translate(_NO_QUOTES)
+    if aggregate := _AGGREGATE.match(finding.sql):
+        function = f"func.{aggregate[1].lower()}(...)"
+        if column is None:
+            return f"ask for all of them in one query, as one {function}.filter(...) for each"
+        return (
+            f"ask for all of them in one query: select({column}, {function})"
+            f".where({column}.in_(ids)).group_by({column})"
+        )
+    if column and _EXISTS.match(finding.sql):
+        return f"ask once which have any: select({column}).where({column}.in_(ids)).distinct()"
+    if column and _FIRST_FEW.search(finding.sql):
+        return (
+            f"number the rows of each in one query, func.row_number().over(partition_by="
+            f"{column}, order_by=...), and keep the first ones"
+        )
     entity = finding.entity or "the rows"
+    where = f"{column}.in_(ids)" if column else "...id.in_(ids)"
     return (
-        f"fetch {entity} in one statement - e.g. select(...).where(...id.in_(ids)) - "
+        f"fetch {entity} in one statement - e.g. select(...).where({where}) - "
         f"instead of one query per item"
     )
 
@@ -56,7 +113,18 @@ _WRITE_FIXES = {
 }
 
 
+_UPSERT = re.compile(r"\bON (?:CONFLICT|DUPLICATE KEY)\b", re.IGNORECASE)
+_ARRAYS = re.compile(r"\bUNNEST\s*\(", re.IGNORECASE)
+_FROM_A_QUERY = re.compile(r"INSERT INTO [^()]+ (?:\([^()]*\) )?SELECT\b", re.IGNORECASE)
+
+
 def _write_hint(finding: Finding) -> str:
+    if _UPSERT.search(finding.sql):
+        return "write the rows together: session.execute(statement, rows), with the same upsert"
+    if _FROM_A_QUERY.match(finding.sql):
+        if _ARRAYS.search(finding.sql):
+            return "send the rows together: one statement, with arrays that hold all of the items"
+        return "copy them together: one insert(...).from_select(...) for all of the items"
     return _write_together(finding.label)
 
 
