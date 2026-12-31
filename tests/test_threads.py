@@ -119,6 +119,53 @@ def test_ignoring_reaches_the_threads_of_the_window() -> None:
         assert not _in_a_thread(ignores)
 
 
+def test_blocks_of_two_tasks_that_overlap() -> None:
+    """The one that opened first closes first, and only that one is over."""
+
+    async def block(kind: str, opened: asyncio.Event, close: asyncio.Event) -> None:
+        with ignore(kind):
+            opened.set()
+            await close.wait()
+
+    async def main() -> list[list[str]]:
+        seen = []
+        tasks, closes = [], []
+        for kind in ("lazy_load", "repeated_statement"):
+            opened, close = asyncio.Event(), asyncio.Event()
+            tasks.append(asyncio.create_task(block(kind, opened, close)))
+            closes.append(close)
+            await opened.wait()
+            seen.append(_ignored_in_a_thread())
+        for task, close in zip(tasks, closes, strict=True):
+            close.set()
+            await task
+            seen.append(_ignored_in_a_thread())
+        return seen
+
+    with record() as window, adopting_threads(window):
+        assert asyncio.run(main()) == [
+            ["lazy_load"],
+            ["lazy_load", "repeated_statement"],
+            ["repeated_statement"],
+            [],
+        ]
+
+
+def _ignored_in_a_thread() -> list[str]:
+    return [kind for block in _in_a_thread(ignores) for kind in block.kinds]
+
+
+def test_a_block_that_was_open_before_the_window_takes_in_threads() -> None:
+    """It was never handed to them, so there is nothing to take back."""
+    with record() as window:
+        block = ignore("lazy_load")
+        block.__enter__()
+        with adopting_threads(window):
+            block.__exit__(None, None, None)
+            with ignore("column_load"):
+                assert _ignored_in_a_thread() == ["column_load"]
+
+
 def test_ignoring_in_a_thread_stays_there() -> None:
     entered, leave = threading.Event(), threading.Event()
 

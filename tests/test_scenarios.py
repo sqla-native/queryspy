@@ -77,12 +77,19 @@ def project(tmp_path_factory: pytest.TempPathFactory) -> Session:
 
 def _keeps(project: Session, name: str, expected: dict[str, str]) -> bool:
     """Whether these kinds were reported, about these labels, and nothing else."""
-    said = {finding["kind"]: finding["label"] for finding in project.findings[name]}
+    said = [(finding["kind"], finding["label"]) for finding in project.findings[name]]
     # The report and the verdict of the test have to agree, whatever they say.
     failure = project.failures[name]
     assert (failure is not None) is bool(said), (name, failure)
     assert "queryspy" in (failure or "queryspy"), failure
-    return said.keys() == expected.keys() and all(expected[kind] in said[kind] for kind in said)
+    promised = [(kind, part) for kind, text in expected.items() for part in text.split(" and ")]
+
+    def fits(finding: tuple[str, str], promise: tuple[str, str]) -> bool:
+        return finding[0] == promise[0] and promise[1] in finding[1]
+
+    return all(any(fits(one, promise) for one in said) for promise in promised) and all(
+        any(fits(one, promise) for promise in promised) for one in said
+    )
 
 
 PROMISES = {name: case.expected for name, case in SCENARIOS.items() if case.holds}
@@ -113,6 +120,7 @@ NO_LOOP_IN_SIGHT = {
     "template_with_a_filter",
     "template_with_a_condition",
     "lookup_in_a_listener_per_object",
+    "noted_elsewhere_for_every_area",
     # In the code that started the thread or the task.
     "handed_to_a_thread_pool",
     "thread_for_each",

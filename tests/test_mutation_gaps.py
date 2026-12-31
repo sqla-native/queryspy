@@ -127,6 +127,23 @@ def test_duration_is_reported_in_milliseconds(session: Session) -> None:
 # -------------------------------------------------------- grouping keys
 
 
+def test_a_higher_threshold_never_reports_more() -> None:
+    """Two relationships that load users with one statement are two lazy loads. Where
+    each repeats too little to be reported, they do not add up to a repeated statement."""
+    records = [
+        _record(statement="SELECT name FROM user WHERE id = ?", is_lazy_load=True, path=path)
+        for path in ("Order.buyer", "Order.seller") * 3
+    ]
+
+    def found(threshold: int) -> list[tuple[str, int]]:
+        return [(finding.kind, finding.count) for finding in detect(records, threshold=threshold)]
+
+    assert found(2) == found(3) == [("lazy_load", 3), ("lazy_load", 3)]
+    assert found(4) == found(6) == []
+    once_each = detect(records[:2], threshold=2)
+    assert [(finding.kind, finding.count) for finding in once_each] == [("repeated_statement", 2)]
+
+
 def test_lazy_key_falls_back_through_path_then_entity_then_sql() -> None:
     """Kills `_lazy_key__mutmut_2`: the `or` chain becoming `and`.
 

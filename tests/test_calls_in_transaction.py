@@ -292,6 +292,79 @@ def test_a_commit_inside_an_outer_test_transaction_counts_as_a_commit(engine, ou
         outer.rollback()
 
 
+def test_another_session_on_the_connection_does_not_hide_it(engine, outside: str) -> None:
+    """Such as one that writes an audit row and commits. In production it has a
+    connection of its own, and the first one is as open as before."""
+    with (
+        queryspy.record(external_calls=True) as recorder,
+        engine.connect() as connection,
+        connection.begin() as outer,
+        Session(connection, join_transaction_mode="create_savepoint") as session,
+    ):
+        session.scalars(select(User.name)).all()
+        with Session(connection, join_transaction_mode="create_savepoint") as another:
+            another.scalars(select(User.id)).all()
+            another.commit()
+        _requests(outside)
+        assert _labels(recorder) == [("GET 127.0.0.1", 1)]
+        assert "user.name" in recorder.findings()[0].sql.replace('"', "")
+
+        session.commit()
+        _requests(outside)
+        assert _labels(recorder) == [("GET 127.0.0.1", 1)]
+        outer.rollback()
+
+
+def test_a_savepoint_does_not_begin_another_transaction(session: Session, outside: str) -> None:
+    with queryspy.record(external_calls=True) as recorder:
+        session.scalars(select(User.name)).all()
+        with session.begin_nested():
+            session.connection()
+            _requests(outside)
+            # A loop may open thousands of them.
+            (transactions,) = recorder.transactions._held.values()
+            assert len(transactions) == 1
+    (finding,) = recorder.findings()
+    assert finding.sql.startswith("SELECT")
+
+
+def test_what_another_session_sends_does_not_make_one_look_busy(engine, outside: str) -> None:
+    """The first began and sent nothing, as a session of the test itself may have."""
+    with (
+        queryspy.record(external_calls=True) as recorder,
+        engine.connect() as connection,
+        connection.begin() as outer,
+        Session(connection, join_transaction_mode="create_savepoint") as session,
+        Session(connection, join_transaction_mode="create_savepoint") as another,
+    ):
+        session.connection()
+        another.scalars(select(User)).all()
+        another.commit()
+        _requests(outside)
+        outer.rollback()
+    assert recorder.findings() == []
+
+
+@pytest.mark.parametrize(
+    ("sql", "is_work"),
+    [
+        ("SAVEPOINT a", False),
+        ("RELEASE SAVEPOINT a", False),
+        ("ROLLBACK TO SAVEPOINT a", False),
+        ("SAVE TRANSACTION a", False),
+        ("ROLLBACK TRANSACTION a", False),
+        ("SELECT savepoint FROM a", True),
+        ("ROLLBACK", True),
+    ],
+)
+def test_a_savepoint_is_no_work(engine, sql: str, is_work: bool) -> None:
+    transactions = _transactions.OpenTransactions()
+    with engine.begin() as connection:
+        transactions.connection_began(connection)
+        transactions.statement(connection, sql, None)
+        assert transactions.last_statement(step=None, session=None) == (sql if is_work else None)
+
+
 def test_a_finished_transaction_someone_still_refers_to_is_finished(engine, outside: str) -> None:
     with (
         queryspy.record(external_calls=True) as recorder,

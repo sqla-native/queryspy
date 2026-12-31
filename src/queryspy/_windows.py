@@ -42,10 +42,9 @@ __all__ = [
     "adopting_threads",
     "close_window",
     "ignores",
+    "ignoring",
     "nobody",
     "open_window",
-    "pop_ignore",
-    "push_ignore",
     "windows",
 ]
 
@@ -75,8 +74,9 @@ including across SQLAlchemy's greenlet bridge."""
 @dataclass(eq=False)
 class _Adopter:
     window: tuple[Recorder, ...]
-    ignores: tuple[Ignore, ...] = ()
-    """The same blocks, for the threads that cannot see the variable."""
+    ignores: list[Ignore] = field(default_factory=list)
+    """The same blocks, for the threads that cannot see the variable. Those of every task
+    are in here, and they close in any order."""
     paused: int = 0
     others: WeakSet[threading.Thread] = field(
         default_factory=lambda: WeakSet(threading.enumerate())
@@ -176,24 +176,24 @@ def outside_the_test() -> Iterator[None]:
 def ignores() -> tuple[Ignore, ...]:
     """The ``ignore()`` blocks that a query sent right here is in."""
     adopter = _adopter()
-    return _ignores.get() + (() if adopter is None else adopter.ignores)
+    return (*_ignores.get(), *(() if adopter is None else adopter.ignores))
 
 
 def _own_adopters() -> list[_Adopter]:
     return [adopter for adopter in _adopters if adopter.window[0] in _own()]
 
 
-def push_ignore(block: Ignore) -> tuple[Ignore, ...]:
-    previous = _ignores.get()
+@contextmanager
+def ignoring(block: Ignore) -> Iterator[None]:
+    previous, adopters = _ignores.get(), _own_adopters()
     _ignores.set((*previous, block))
-    for adopter in _own_adopters():
-        adopter.ignores = (*adopter.ignores, block)
+    for adopter in adopters:
+        adopter.ignores.append(block)
     for recorder in windows():
         recorder.entered[block] = None
-    return previous
-
-
-def pop_ignore(previous: tuple[Ignore, ...]) -> None:
-    _ignores.set(previous)
-    for adopter in _own_adopters():
-        adopter.ignores = adopter.ignores[:-1]
+    try:
+        yield
+    finally:
+        _ignores.set(previous)
+        for adopter in adopters:
+            adopter.ignores.remove(block)

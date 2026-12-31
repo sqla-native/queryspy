@@ -17,8 +17,9 @@ them in one place. Two other things do:
   that the test itself waits for: one that the application started to do its work in
   pieces is where many an N+1 is.
 
-What is not recognised counts together, as if none of this were here. Neither of the
-two can report anything new, because telling things apart only makes groups smaller.
+What is not recognised counts together, as if none of this were here. Telling things apart
+only makes groups smaller, so it hardly ever adds a finding. It does where the tasks of a
+test share out the key ranges of one table, and each on its own skips some.
 """
 
 from __future__ import annotations

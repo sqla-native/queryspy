@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from sqlalchemy import DDL, Engine, delete, insert, literal, select, text, update
+from sqlalchemy import DDL, Engine, delete, event, insert, literal, select, text, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -90,6 +90,14 @@ def _within_one_savepoint(session: Session) -> None:
         _update_each(session)
 
 
+def _after_a_savepoint_each_time(session: Session) -> None:
+    with session.begin_nested():
+        for n in (1, 2, 3):
+            with session.begin_nested():
+                session.execute(text("SELECT 1"))
+            session.execute(update(User).where(User.id == n).values(name="x"))
+
+
 def _next_to_a_savepoint(session: Session) -> None:
     for n in (1, 2):
         with session.begin_nested():
@@ -136,6 +144,7 @@ LOOPS: dict[str, tuple[Work, str]] = {
     "insert after a CTE, equal rows": (_insert_the_same_row_after_a_cte, "write"),
     "driver SQL after a CTE": (_driver_sql_after_a_cte, "write"),
     "one savepoint around the loop": (_within_one_savepoint, "UPDATE user"),
+    "after a savepoint of something else": (_after_a_savepoint_each_time, "UPDATE user"),
     "one write outside the savepoints": (_next_to_a_savepoint, "UPDATE user"),
 }
 
@@ -230,7 +239,17 @@ def _ignored(session: Session) -> None:
         _update_each(session)
 
 
+def _a_connection_each(session: Session) -> None:
+    """Each has a first savepoint, and calls it what the others call theirs."""
+    engine = session.get_bind()
+    assert isinstance(engine, Engine)
+    for n in (1, 2, 3):
+        with engine.connect() as connection, connection.begin(), connection.begin_nested():
+            connection.execute(update(User).where(User.id == n).values(name="x"))
+
+
 DELIBERATE = [
+    _a_connection_each,
     _add_all,
     _one_flush_of_many_statements,
     _executemany,
@@ -265,6 +284,26 @@ def test_a_flush_that_failed_does_not_hide_the_loop_after_it(session: Session) -
 
     found = _run(session, work)
     assert ("write_loop", "INSERT user", 4) in found
+
+
+def test_a_flush_that_a_listener_refused_hides_nothing(session: Session, engine: Engine) -> None:
+    """It never says that it ended, and is over all the same."""
+
+    def refuse(*_: object) -> None:
+        raise ValueError("no")
+
+    def work(session: Session) -> None:
+        refused = Session(engine)
+        event.listen(refused, "before_flush", refuse)
+        refused.add(Team(name="refused"))
+        with pytest.raises(ValueError, match="no"):
+            refused.flush()
+        _flush_each(session)
+        for n in range(3):
+            session.execute(insert(Team).values(name=f"later{n}"))
+        refused.close()
+
+    assert _run(session, work) == [("write_loop", "INSERT team", 3)] * 2
 
 
 def test_a_flush_counts_once_for_every_statement_it_sends(session: Session) -> None:

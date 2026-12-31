@@ -34,6 +34,7 @@ __all__ = [
     "attrs_property",
     "cache_key",
     "current_path",
+    "is_flushing",
     "is_known",
     "is_reload",
     "joined_relationships",
@@ -47,6 +48,7 @@ __all__ = [
     "outermost",
     "refreshed_by",
     "refreshed_object",
+    "savepoint_name",
     "switch",
     "values_of_many_rows",
 ]
@@ -185,6 +187,28 @@ def joined_relationships(compiled: Any) -> tuple[tuple[Any, ...], ...]:
         for key in compile_state.attributes
         if isinstance(key, tuple) and key[0] == "eager_row_processor"
     )
+
+
+# ------------------------------------------------------------ sessions and connections
+
+
+@_reads(
+    "Session._flushing",
+    default=True,
+    without_it="write_loop may miss a loop that runs after a flush that a listener refused",
+)
+def is_flushing(session: Any) -> bool:
+    return bool(session._flushing)
+
+
+@_reads(
+    "NestedTransaction._savepoint",
+    default=UNKNOWN,
+    without_it="write_loop does not report writes inside a savepoint",
+)
+def savepoint_name(connection: Any) -> Any:
+    """The name of the innermost savepoint that is open. A connection uses each once."""
+    return connection.get_nested_transaction()._savepoint
 
 
 # -------------------------------------------------------------- queries of the ORM

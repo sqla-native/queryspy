@@ -34,6 +34,7 @@ from queryspy._internals import (
     PARTS,
     UNKNOWN,
     cache_key,
+    is_flushing,
     is_known,
     is_reload,
     joined_relationships,
@@ -45,6 +46,7 @@ from queryspy._internals import (
     outermost,
     refreshed_by,
     refreshed_object,
+    savepoint_name,
     values_of_many_rows,
 )
 from queryspy._kinds import KINDS
@@ -92,6 +94,27 @@ def test_the_rows_of_an_insert() -> None:
     assert not values_of_many_rows(insert(User))
     assert not values_of_many_rows(update(User).values(name="a"))
     assert not values_of_many_rows(delete(User))
+
+
+def test_whether_a_session_is_flushing(session: Session) -> None:
+    seen = []
+    event.listen(session, "before_flush", lambda *_: seen.append(is_flushing(session)))
+    session.add(User(name="new", bio=""))
+    assert not is_flushing(session)
+    session.flush()
+    assert seen == [True]
+    assert not is_flushing(session)
+
+
+def test_the_name_of_a_savepoint(session: Session) -> None:
+    connection = session.connection()
+    with connection.begin_nested():
+        outer = savepoint_name(connection)
+        with connection.begin_nested():
+            inner = savepoint_name(connection)
+        assert savepoint_name(connection) == outer
+        with connection.begin_nested():
+            assert len({outer, inner, savepoint_name(connection), None}) == 4
 
 
 def test_what_a_query_joined(session: Session) -> None:

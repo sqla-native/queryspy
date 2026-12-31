@@ -22,8 +22,9 @@ not issued under it:
 Once found, the frame object stays valid wherever its function is running or
 suspended, so later statements need no search. When it is not found the step is
 ``None`` and those statements are grouped together, which is what happened
-before steps existed. Steps can therefore only split a group, never make one: a
-wrong step may miss a finding, and cannot invent one.
+before steps existed. Steps can therefore only split a group, never make one. A wrong
+step may miss a finding. It can add one only by taking a walk through a table apart: every
+other range of its keys looks like no walk.
 
 A loop can also be the test's own: a request per case, or a check per row. The
 application did one thing each time it was asked, so nothing in it can be fixed.
