@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "goes_in_rounds",
+    "goes_over_items",
     "loop_of",
     "splits_a_list",
     "starts_from_each_item",
@@ -231,13 +232,24 @@ def _variables(node: ast.AST) -> set[str]:
     return {part.id for part in ast.walk(node) if isinstance(part, ast.Name)}
 
 
-def _starts_from_an_item(loop: _Loop) -> bool:
+def _over_items(loop: _Loop) -> bool:
     node = loop.node
     if isinstance(node, ast.While) or _splits(loop):
         return False
     parts = getattr(node, "generators", (node,))
-    if any(_called(part.iter) in _ATTEMPTS for part in parts):
+    return not any(_called(part.iter) in _ATTEMPTS for part in parts)
+
+
+def goes_over_items(group: list[QueryRecord]) -> bool:
+    """Whether the loop around these runs of one query is known, and goes over items."""
+    return all(loop is not None and _over_items(loop) for loop in map(_loop_around, group))
+
+
+def _starts_from_an_item(loop: _Loop) -> bool:
+    if not _over_items(loop):
         return False
+    node = loop.node
+    parts = getattr(node, "generators", (node,))
     items = set[str]().union(*(_variables(part.target) for part in parts))
     return any(
         isinstance(part, ast.Compare)

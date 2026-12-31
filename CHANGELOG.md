@@ -6,12 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-31
+
 ### Added
 
 - **A run says which repeats it left out for how they look**, such as pages of a result or
   chunks of a list, and with `-v` where they are. These rules go by values and by the source of
   the loop, so one can be wrong, and until now nobody could see it. The line is no finding: it
   fails nothing, and reports and baselines do not have it.
+
+### Changed
+
+- **Values that go against their own comparison no longer pass for pages.** A `for` loop over
+  moments that asks for the lines up to each, `second <= :second ORDER BY second DESC LIMIT 41`,
+  was left out when the moments came in order. The page after `second <= 5` is further down, never
+  at `second <= 6`. A `while` loop that takes what is due stays quiet, and so do pages by whole
+  numbers from the last to the first, each a page from the next. A baseline can gain entries from this.
 
 ## [0.14.0] - 2026-12-30
 
@@ -717,6 +727,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.15.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.15.0
 [0.14.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.14.0
 [0.13.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.13.1
 [0.13.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.13.0

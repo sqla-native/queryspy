@@ -212,7 +212,7 @@ import itertools
 from time import sleep
 from types import SimpleNamespace
 
-from sqlalchemy import select, tuple_, update
+from sqlalchemy import literal, not_, or_, select, text, tuple_, update
 from tests.conftest import User
 
 QUESTION = select(User.name).where(User.id == 1)
@@ -232,6 +232,27 @@ BEFORE = select(User.name).order_by(User.name.desc()).limit(2)
 NAMES = ["u0", "u2", "u4"]
 
 
+def up_to(session, name, size=2):
+    return session.scalars(BEFORE.where(User.name <= name).limit(size)).all()
+
+
+def before(session, name):
+    return session.scalars(BEFORE.where(not_(or_(User.name >= name, User.id < 0)))).all()
+
+
+def rename(session, name):
+    some = "SELECT id FROM user WHERE name <= :name ORDER BY name DESC LIMIT 60"
+    session.execute(text(f"UPDATE user SET bio = 'x' WHERE id IN ({some})"), {"name": name})
+
+
+def before_id(number):
+    return select(User.id).where(User.id <= number).order_by(User.id.desc()).limit(4)
+
+
+def in_text(session, rest, name):
+    return session.execute(text(f"SELECT name FROM user WHERE {rest}"), {"name": name}).all()
+
+
 def _until(times):
     asked = itertools.count(1)
     return lambda: "u0" if next(asked) == times else "somebody else"
@@ -243,6 +264,10 @@ def work(session, this):
 """
 
 AFTER_EACH = {
+    "against the order, with the name first": """
+        for name in reversed(NAMES):
+            session.scalars(AFTER.where(literal(name) < User.name).limit(60)).all()
+    """,
     "of two numbers": """
         by_number = select(User.id).order_by(User.id).limit(10)
         for read_up_to in (3, 5):
@@ -283,7 +308,56 @@ AFTER_EACH = {
     """,
 }
 
+AGAINST_THE_ORDER = {
+    "in a helper, against the order": """
+        for name in NAMES:
+            up_to(session, name)
+    """,
+    "in a helper, against the order, as many as a page": """
+        for name in NAMES:
+            up_to(session, name, 50)
+    """,
+    "in a helper, by numbers far apart": """
+        for second in (100, 5_000, 90_000):
+            session.scalars(before_id(second)).all()
+    """,
+    "against the order, in text": """
+        for name in NAMES:
+            in_text(session, "name <= :name ORDER BY name DESC LIMIT 60", name)
+    """,
+}
+
 PAGES = {
+    "in a helper, with the order": """
+        for name in reversed(NAMES):
+            up_to(session, name)
+    """,
+    "what is due, until none is left": """
+        due = iter(NAMES)
+        while up_to(session, next(due)) and stop() != "u0":
+            pass
+    """,
+    "against the order, a number of times": """
+        for number in range(3):
+            up_to(session, NAMES[number])
+    """,
+    "against the order, for each piece of a list": """
+        for name in this.batched(NAMES, 1):
+            up_to(session, name[0])
+    """,
+    "by number, from the last page to the first": """
+        by_number = select(User.id).order_by(User.id).limit(2)
+        for start in (4, 2, 0):
+            session.scalars(by_number.where(User.id > start)).all()
+    """,
+    "turned around by a NOT": """
+        for name in reversed(NAMES):
+            before(session, name)
+    """,
+    "turned around by a NOT, in text": """
+        for name in reversed(NAMES):
+            in_text(session, "NOT (name >= :name) ORDER BY name DESC LIMIT 2", name)
+    """,
     "by number, with a short one at the end": """
         by_number = select(User.id).order_by(User.id).limit(4)
         last = 0
@@ -459,6 +533,23 @@ def test_a_short_list_for_each_item_is_reported(said_about: Findings, body: str)
 @pytest.mark.parametrize("body", AFTER_EACH.values(), ids=AFTER_EACH)
 def test_the_next_few_after_each_item_are_no_pages(said_about: Findings, body: str) -> None:
     assert [finding.kind for finding in said_about(body)] == ["repeated_statement"]
+
+
+@pytest.mark.parametrize("said_about", [True], indirect=True)
+@pytest.mark.parametrize("body", AGAINST_THE_ORDER.values(), ids=AGAINST_THE_ORDER)
+def test_a_helper_asked_for_what_is_up_to_each_item(said_about: Findings, body: str) -> None:
+    """Pages of what comes before a name go down, and these go up. The loop is in another
+    function, so it is known only where the way to the query is: in a test."""
+    assert [finding.kind for finding in said_about(body)] == ["repeated_statement"]
+
+
+@pytest.mark.parametrize("said_about", [True], indirect=True)
+def test_a_helper_that_writes_up_to_each_item(said_about: Findings) -> None:
+    body = """
+        for name in NAMES:
+            rename(session, name)
+    """
+    assert [finding.kind for finding in said_about(body)] == ["write_loop"]
 
 
 @pytest.mark.parametrize("body", PAGES.values(), ids=PAGES)

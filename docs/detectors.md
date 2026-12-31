@@ -148,7 +148,9 @@ same as the two lines of each order, and are reported.
 
 Asking for "the ten names after this one" for every customer, sorted by name, moves on like
 pages do. It is reported where the loop compares with its own item, as in
-`Customer.name > customer.name`. Where a helper makes that comparison it is missed.
+`Customer.name > customer.name`. Where a helper makes that comparison it is missed, unless
+the values go the wrong way: after `second <= 5` the next page is further down, so
+`second <= 6` in a `for` loop over items is reported.
 
 The same goes for two numbers less than a page apart, such as the last message that each of two
 readers has seen. A `for` loop over page starts worked out in advance is reported as well when

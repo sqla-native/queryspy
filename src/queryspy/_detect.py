@@ -44,6 +44,7 @@ from ._kinds import CALL_IN_TRANSACTION, CARTESIAN_LOAD, KINDS, WRITE_LOOP
 from ._loads import Use, uses
 from ._purpose import (
     goes_in_rounds,
+    goes_over_items,
     loop_of,
     splits_a_list,
     starts_from_each_item,
@@ -339,7 +340,12 @@ def _on_purpose(group: list[QueryRecord]) -> Excuse | None:
     """Whether one statement repeats because the work is done that way: a page or a
     piece of a list at a time, or until its answer changes."""
     runs = [(record.statement, record.parameters) for record in group]
-    batched = batched_as(runs, lambda: splits_a_list(group), lambda: starts_from_each_item(group))
+    batched = batched_as(
+        runs,
+        lambda: splits_a_list(group),
+        lambda: starts_from_each_item(group),
+        lambda: goes_over_items(group),
+    )
     if batched is not None:
         return batched
     if is_one_question(runs) and waits_for_an_answer(group):

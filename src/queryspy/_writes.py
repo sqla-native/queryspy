@@ -23,7 +23,7 @@ from sqlalchemy.sql.elements import BindParameter
 from ._batches import batched_as
 from ._excuses import Excuse
 from ._internals import values_of_many_rows
-from ._purpose import goes_in_rounds, splits_a_list, starts_from_each_item
+from ._purpose import goes_in_rounds, goes_over_items, splits_a_list, starts_from_each_item
 from ._sql import write_after_ctes
 
 if TYPE_CHECKING:
@@ -164,4 +164,5 @@ def writes_on_purpose(group: list[QueryRecord]) -> Excuse | None:
         ((record.statement, record.parameters) for record in group),
         is_split=partial(splits_a_list, group),
         is_per_item=partial(starts_from_each_item, group),
+        goes_over_items=partial(goes_over_items, group),
     )
