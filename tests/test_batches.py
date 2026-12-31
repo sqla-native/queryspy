@@ -83,8 +83,9 @@ def _starts(*starts: int | None) -> list[dict[str, Any]]:
 def _text(rest: str, *runs: dict[str, Any]) -> list[Any]:
     """The same text once for each run, with the values it names."""
     statement = text(f"SELECT id, name FROM user {rest}")
-    if ":ids" in rest:
-        statement = statement.bindparams(bindparam("ids", expanding=True))
+    for name in ("ids", "same"):
+        if f":{name}" in rest:
+            statement = statement.bindparams(bindparam(name, expanding=True))
     return [
         statement.bindparams(**{key: value for key, value in run.items() if f":{key}" in rest})
         for run in runs
@@ -155,6 +156,17 @@ DELIBERATE = {
     "chunks of one list, in text": _text(
         "WHERE id IN :ids", {"ids": list(range(1, 51))}, {"ids": list(range(51, 70))}
     ),
+    "chunks of one list that the query names twice": [
+        select(Address.id).where(or_(Address.id.in_(keys), Address.user_id.in_(keys)))
+        for keys in (range(1, 51), range(51, 101), range(101, 121))
+    ],
+    "chunks of one list named twice, in text": _text(
+        "WHERE id IN :ids OR length(name) IN :same",
+        *({"ids": keys, "same": keys} for keys in (list(range(1, 51)), list(range(51, 70)))),
+    ),
+    "pages of text that start below zero": [
+        text(f"SELECT id FROM user WHERE id > {n} ORDER BY id LIMIT 10") for n in (-10, 0, 10, 20)
+    ],
     "ranges that start after a key": [
         select(User.name).where(User.id > n, User.id <= n + 40) for n in (0, 40, 80)
     ],
@@ -227,7 +239,14 @@ LOOPS = {
         _in(range(51, 101)).where(User.id > 2),
     ],
     "two lists that both change": [
-        _in(range(n, n + 50)).where(User.id.in_(range(n, n + 50))) for n in (1, 51)
+        _in(range(n, n + 50)).where(User.id.in_(range(n + 1, n + 51))) for n in (1, 51)
+    ],
+    "a few keys per item, named twice": [
+        select(Address.id).where(or_(Address.id.in_(keys), Address.user_id.in_(keys)))
+        for keys in ([1, 2], [3, 4], [5, 6])
+    ],
+    "a value below zero and one above": [
+        text(f"SELECT id FROM user WHERE id = {n}") for n in (-4, 5)
     ],
     "pages of text that overlap": _text("LIMIT :size OFFSET :start", *_starts(0, 5, 10, 15)),
     "text with two offsets, one of them in a string": _text(

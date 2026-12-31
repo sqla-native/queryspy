@@ -80,12 +80,19 @@ DEFAULT_THRESHOLD = 2
 higher default would let a two-item collection slip through unreported."""
 
 
+# What a minus follows when it is a sign: an operator or a word that a value comes after.
+# Behind a name, a value or a bracket it takes one from the other.
+BEFORE_A_SIGN = (
+    r"(?:[=<>(,+*/%]\s*|-\s+|(?i:\b(?:SELECT|WHERE|AND|OR|NOT|BETWEEN|LIKE|IN|IS"
+    r"|WHEN|THEN|ELSE|LIMIT|OFFSET|BY|RETURNING))\s+)"
+)
 # One token at a time: a quoted identifier (kept as it is), a string literal, or
 # a number that is not part of a name or a bind parameter (``t1``, ``:id_1``).
 _LITERAL = re.compile(
     r"""("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\])"""  # quoted identifier: keep
     r"|'(?:[^']|'')*'"  # string literal
-    r"|(?<![\w:$@.])\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?![\w.])"  # number
+    rf"|(?:({BEFORE_A_SIGN})-|(?<![\w:$@.]))"  # a sign, or the start of a value
+    r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?![\w.])"  # number
 )
 
 
@@ -111,18 +118,25 @@ def is_probe(sql: str) -> bool:
 
 
 def _keep_identifiers(match: re.Match[str]) -> str:
-    return match.group(1) or "?"
+    return match[1] or f"{match[2] or ''}?"
 
 
-def normalize_literals(sql: str) -> str:
+def _keep_signs(match: re.Match[str]) -> str:
+    return match[1] or (f"{match[2]}-?" if match[2] else "?")
+
+
+def normalize_literals(sql: str, *, signs: bool = False) -> str:
     """``sql`` with every string and numeric literal replaced by ``?``.
 
     Values formatted into the text - ``text(f"... WHERE id = {i}")``, or
     ``literal_binds`` - would otherwise make each statement of a loop unique.
     Bound parameters are already placeholders and are left alone, as are
     identifiers, quoted or not, that happen to contain digits.
+
+    A sign is part of the number: a loop over -4 and 5 runs one statement.
+    ``signs`` leaves it in the text.
     """
-    return _LITERAL.sub(_keep_identifiers, sql)
+    return _LITERAL.sub(_keep_signs if signs else _keep_identifiers, sql)
 
 
 @dataclass(frozen=True)

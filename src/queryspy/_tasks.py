@@ -3,11 +3,45 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+import sys
+from collections.abc import Iterable, Iterator
+from itertools import chain
 from types import FrameType
 from typing import Any
 
-__all__ = ["frames_of", "loop_run_by", "suspended_frames", "tasks_seen_from"]
+from ._frames import _greenlet_frames
+
+__all__ = [
+    "answers_in",
+    "frames_of",
+    "loop_run_by",
+    "stack",
+    "suspended_frames",
+    "tasks_seen_from",
+]
+
+_ANSWER = "future"
+"""What anyio calls the answer that a coroutine waits for when it has given a function to
+a thread. The thread has it under the same name. Starlette and FastAPI run a plain
+``def`` endpoint that way."""
+
+
+def stack() -> Iterator[FrameType]:
+    """Every frame above this one, those of the parent greenlets included."""
+    for start in chain((sys._getframe(1),), _greenlet_frames()):
+        frame = start
+        while frame is not None:
+            yield frame
+            frame = frame.f_back
+
+
+def answers_in(frames: Iterable[FrameType]) -> Iterator[asyncio.Future[Any]]:
+    """What a thread is working out for a coroutine, or what a coroutine waits for."""
+    for frame in frames:
+        if _ANSWER in frame.f_code.co_varnames:
+            answer = frame.f_locals.get(_ANSWER)
+            if isinstance(answer, asyncio.Future):
+                yield answer
 
 
 def loop_run_by(frame: FrameType | None) -> asyncio.AbstractEventLoop | None:

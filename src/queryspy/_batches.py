@@ -126,7 +126,7 @@ def _range_of(ends: list[tuple[Any, int, Any]]) -> _Range | None:
 
 # A value in SQL that was written by hand, after the word that says what it is for.
 # ``LIMIT 20, 10`` is MySQL's way to write an offset and a limit.
-_VALUE = r"(?::\w+|\d+|'(?:[^']|'')*')"
+_VALUE = r"(?::\w+|-?\d+|'(?:[^']|'')*')"
 _TEXT_ROLES = re.compile(
     rf"\bLIMIT\s+(?P<skipped>{_VALUE})\s*,\s*(?P<page>{_VALUE})"
     rf"|(?:\bLIMIT|\bFETCH\s+(?:FIRST|NEXT))\s+(?P<limit>{_VALUE})"
@@ -143,7 +143,7 @@ _DRIVER_VALUE = re.compile(r"\?|%s|%\(\w+\)s|\$\d")
 
 def _written(value: str) -> Any:
     """A value written into the text."""
-    return int(value) if value.isdigit() else value
+    return value if value[0] == "'" else int(value)
 
 
 def _given_to(statement: TextClause | str, given: Mapping[str, Any]) -> dict[str, Any]:
@@ -282,8 +282,11 @@ def _is_chunked(runs: list[_Values], is_split: Callable[[], bool]) -> bool:
     """One list of keys, cut into pieces of one size with a shorter one left."""
     if not _all_equal((run.limit, run.offset, run.bounds) for run in runs):
         return False
-    changing = [keys for keys in zip(*(run.lists for run in runs), strict=True)]
-    changing = [keys for keys in changing if not _all_equal(keys)]
+    changing: list[tuple[Any, ...]] = []
+    for keys in zip(*(run.lists for run in runs), strict=True):
+        # ``a IN (...) OR b IN (...)`` with one list for both is one list all the same.
+        if not _all_equal(keys) and keys not in changing:
+            changing.append(keys)
     if len(changing) != 1:
         return False
     chunks = changing[0]

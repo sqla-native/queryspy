@@ -24,7 +24,18 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import JSON, ForeignKey, String, Text, create_engine, delete, select, text, update
+from sqlalchemy import (
+    JSON,
+    ForeignKey,
+    String,
+    Text,
+    create_engine,
+    delete,
+    or_,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncAttrs, AsyncSession, create_async_engine
@@ -491,6 +502,21 @@ def test_writes_one_row_at_a_time(session: Session) -> None:
             )
         session.execute(update(User).values(name="y"))
     assert _found(recorder) == [("write_loop", "UPDATE queryspy_user", 3)]
+
+
+def test_text_is_told_apart_by_what_it_does(session: Session) -> None:
+    write = "WITH c AS (SELECT 1 AS n) UPDATE queryspy_user SET name = 'x' WHERE id = :id"
+    with record(write_loops=True) as recorder:
+        for number in (-4, 5):
+            session.execute(text(write), {"id": number})
+            session.execute(text(f"SELECT name FROM queryspy_user WHERE id = {number}"))
+        for start in (1, 51, 101):
+            keys = range(start, start + 50)
+            session.scalars(select(Note.id).where(or_(Note.id.in_(keys), Note.user_id.in_(keys))))
+    assert sorted(_found(recorder)) == [
+        ("repeated_statement", "SELECT name FROM queryspy_user WHERE id = ?", 2),
+        ("write_loop", "write", 2),
+    ]
 
 
 def test_a_savepoint_per_row_stays_silent(session: Session) -> None:

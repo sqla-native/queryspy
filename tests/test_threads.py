@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import threading
 from collections.abc import Callable
@@ -42,6 +43,31 @@ def test_a_thread_that_was_there_first_is_nobody_s() -> None:
         with record() as window, adopting_threads(window):
             assert pool.submit(windows).result() == ()
             assert _in_a_thread(windows) == (window,)
+
+
+def _ask_through(pool: ThreadPoolExecutor) -> tuple[Any, ...]:
+    """What a thread of ``pool`` sees when an event loop gives it a function, as anyio
+    does: both have the answer under the name ``future``."""
+
+    def work(future: asyncio.Future[None]) -> tuple[Any, ...]:
+        assert not future.done()
+        return windows()
+
+    async def main() -> tuple[Any, ...]:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(pool, work, loop.create_future())
+
+    return asyncio.run(main())
+
+
+def test_a_thread_that_was_there_first_may_work_for_the_window() -> None:
+    """anyio keeps the threads of one test for the endpoints of the next."""
+    with ThreadPoolExecutor(1) as pool, ThreadPoolExecutor(1) as older_loops:
+        pool.submit(int).result()
+        older_loops.submit(int).result()
+        with record() as window, adopting_threads(window):
+            assert _in_a_thread(lambda: _ask_through(pool)) == (window,)
+            assert older_loops.submit(_ask_through, pool).result() == ()
 
 
 def test_a_thread_left_over_is_not_taken_in_by_the_next_window() -> None:

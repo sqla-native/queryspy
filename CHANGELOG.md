@@ -6,6 +6,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **A negative number written into the SQL is a value like any other.** A loop that sends
+  `WHERE id = -4` and then `WHERE id = 5` is one repeated statement; the two were counted apart.
+  A label now says `id = ?` where it said `id = -?`. Existing baselines and `queryspy_ignore`
+  lines match without an update, and the lines of a query snapshot stay as they are.
+- **A write that starts with a CTE is a write.** `text("WITH ... UPDATE ...")` in a loop was
+  reported as a `repeated_statement`. It is a `write_loop` now, for `INSERT`, `UPDATE`, `DELETE`,
+  `MERGE` and `REPLACE`, so like every other write it is reported only when write loops are asked
+  for. A `WITH ... INSERT` that adds the same row each time is one too.
+
+### Fixed
+
+- **With anyio 4.17, requests that a test sends at the same time to plain `def` endpoints of
+  FastAPI or Starlette were reported as a repeat.** anyio 4.17 also keeps its threads from one
+  test to the next. Their queries now belong to the test whose event loop they work for, where
+  they could be left out of its findings and its budget before.
+- One list loaded in chunks is no longer reported when the statement names the list twice, as in
+  `or_(T.a.in_(chunk), T.b.in_(chunk))`.
+
 ## [0.13.1] - 2026-12-27
 
 ### Fixed

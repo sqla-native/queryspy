@@ -102,6 +102,24 @@ def _delete_a_few_for_each(session: Session) -> None:
         session.execute(delete(Address).where(Address.id.in_(few)))
 
 
+def _text_after_a_cte(session: Session) -> None:
+    statement = text("WITH c AS (SELECT 'x' AS name) UPDATE user SET name = 'x' WHERE id = :id")
+    for n in (1, 2, 3):
+        session.execute(statement, {"id": n})
+
+
+def _insert_the_same_row_after_a_cte(session: Session) -> None:
+    for _ in range(3):
+        session.execute(text("WITH c AS (SELECT 'x' AS n) INSERT INTO team (name) SELECT n FROM c"))
+
+
+def _driver_sql_after_a_cte(session: Session) -> None:
+    for n in (1, 2, 3):
+        session.connection().exec_driver_sql(
+            "WITH c AS (SELECT 1) DELETE FROM address WHERE id = ?", (n,)
+        )
+
+
 LOOPS: dict[str, tuple[Work, str]] = {
     "update": (_update_each, "UPDATE user"),
     "update, another value each": (_update_each_to_its_own_value, "UPDATE user"),
@@ -114,6 +132,9 @@ LOOPS: dict[str, tuple[Work, str]] = {
     "text": (_text_each, "UPDATE user"),
     "text with the value in it": (_text_with_the_value_in_it, "DELETE address"),
     "driver SQL": (_driver_sql_each, "REPLACE team"),
+    "text after a CTE": (_text_after_a_cte, "write"),
+    "insert after a CTE, equal rows": (_insert_the_same_row_after_a_cte, "write"),
+    "driver SQL after a CTE": (_driver_sql_after_a_cte, "write"),
     "one savepoint around the loop": (_within_one_savepoint, "UPDATE user"),
     "one write outside the savepoints": (_next_to_a_savepoint, "UPDATE user"),
 }
@@ -121,7 +142,7 @@ LOOPS: dict[str, tuple[Work, str]] = {
 
 @pytest.mark.parametrize(("work", "label"), LOOPS.values(), ids=LOOPS.keys())
 def test_a_write_per_row_is_reported(session: Session, work: Work, label: str) -> None:
-    found = [finding for finding in _run(session, work) if finding[0] == "write_loop"]
+    found = [finding for finding in _run(session, work) if finding[0] != "column_load"]
     assert found == [("write_loop", label, 3)]
 
 
@@ -178,6 +199,13 @@ def _purge_with_text(session: Session) -> None:
         session.execute(statement, {"size": 2})
 
 
+def _purge_after_a_cte(session: Session) -> None:
+    oldest = "WITH oldest AS (SELECT id FROM address ORDER BY id LIMIT 2)"
+    statement = text(f"{oldest} DELETE FROM address WHERE id IN (SELECT id FROM oldest)")
+    for _ in range(3):
+        session.execute(statement)
+
+
 def _skip_the_bad_ones(session: Session) -> None:
     for n in (1, 100, 101):
         try:
@@ -212,6 +240,7 @@ DELIBERATE = [
     _delete_in_short_chunks,
     _purge,
     _purge_with_text,
+    _purge_after_a_cte,
     _skip_the_bad_ones,
     _schema_changes,
     _writes_to_different_tables,

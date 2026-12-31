@@ -136,7 +136,9 @@ jobs:
         with:
           python-version: "3.11"
       - run: uv pip install --system -e . --group dev
-      - run: uv pip install --system "sqlalchemy==2.0.13"
+      # anyio changed how it hands an endpoint to a thread in 4.17. The other jobs have
+      # the newest one.
+      - run: uv pip install --system "sqlalchemy==2.0.13" "anyio<4.17"
       - run: python -c "import sqlalchemy; print('sqlalchemy', sqlalchemy.__version__)"
       - run: pytest -q -n auto --dist loadgroup
 

@@ -68,7 +68,7 @@ from ._kinds import (
 )
 from ._reads import Load
 from ._shapes import snapshot_line
-from ._sql import render
+from ._sql import render, write_after_ctes
 from ._transactions import OpenTransactions
 from ._windows import Ignore, close_window, ignores, nobody, open_window, windows
 
@@ -89,8 +89,9 @@ __all__ = [
 
 _START_KEY = "_queryspy_started"
 
-# A ``text()`` statement that reads. Its first keyword is the only signal there
-# is: SQLAlchemy does not parse textual SQL, so ``is_select`` is False for it.
+# A ``text()`` statement that reads, unless a write follows its CTEs. Its keywords are
+# the only signal there is: SQLAlchemy does not parse textual SQL, so ``is_select`` is
+# False for it.
 _TEXT_READ = re.compile(r"\s*\(*\s*(?:SELECT|WITH)\b", re.IGNORECASE)
 
 
@@ -410,10 +411,14 @@ def _describe_path(state: ORMExecuteState) -> tuple[str | None, bool | None]:
     return (".".join(parts) if parts else None), uselist
 
 
+def _reads(sql: str) -> bool:
+    return _TEXT_READ.match(sql) is not None and write_after_ctes(sql) is None
+
+
 def _is_text_read(statement: Any) -> bool:
     if isinstance(statement, FromStatement):
         statement = statement.element
-    return isinstance(statement, TextClause) and _TEXT_READ.match(statement.text) is not None
+    return isinstance(statement, TextClause) and _reads(statement.text)
 
 
 def _is_read(statement: Any) -> bool:
@@ -683,7 +688,7 @@ def _add_event(listeners: list[Recorder], kind: str, label: str, statement: str)
 def _on_driver_sql(conn: Connection, statement: str, parameters: Any, *, many: bool) -> None:
     """``exec_driver_sql()``, the one way to run SQL that skips
     ``before_execute``. Every other statement was compiled."""
-    if _TEXT_READ.match(statement):
+    if _reads(statement):
         _on_direct_read(statement, None)
     else:
         _on_write(conn, statement, parameters, many=many)

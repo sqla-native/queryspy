@@ -24,17 +24,14 @@ two can report anything new, because telling things apart only makes groups smal
 from __future__ import annotations
 
 import asyncio
-import sys
-import threading
 from collections.abc import Callable, Iterable, Iterator
 from functools import lru_cache
-from itertools import chain
 from types import CodeType, FrameType
 from typing import Any
 from weakref import WeakKeyDictionary
 
-from ._frames import _greenlet_frames, is_library_code
-from ._tasks import frames_of, loop_run_by
+from ._frames import is_library_code
+from ._tasks import answers_in, frames_of, stack
 
 __all__ = ["Askers"]
 
@@ -44,61 +41,39 @@ _REQUESTS = {
 }
 """What a request is called, and some of what the standard says is in it."""
 
-_WORKER = "worker"
-"""What anyio calls the thread that it has given a function to. Starlette and FastAPI
-run a plain ``def`` endpoint that way."""
-
 
 @lru_cache(maxsize=4096)
 def _names_in(code: CodeType) -> frozenset[str]:
     """Which of the names looked for here a function has."""
     names = {*code.co_varnames, *code.co_cellvars, *code.co_freevars}
-    return frozenset(names & {*_REQUESTS, _WORKER})
+    return frozenset(names & _REQUESTS.keys())
 
 
 def _requests_in(frames: Iterable[FrameType]) -> Iterator[Any]:
     for frame in frames:
-        for name in _names_in(frame.f_code) & _REQUESTS.keys():
+        for name in _names_in(frame.f_code):
             value = frame.f_locals.get(name)
             if isinstance(value, dict) and value.keys() >= _REQUESTS[name]:
                 yield value
 
 
-def _stack() -> Iterator[FrameType]:
-    """Every frame above this one, those of the parent greenlets included."""
-    for start in chain((sys._getframe(1),), _greenlet_frames()):
-        frame = start
-        while frame is not None:
-            yield frame
-            frame = frame.f_back
-
-
-def _is_run_by(thread: threading.Thread, frame: FrameType) -> bool:
-    """Whether a coroutine waits for what it has given ``thread`` to do. A thread may be
-    busy for the next request before the coroutine of the last one has woken up. That one
-    still names the thread, and what it waited for is there."""
-    if _WORKER not in _names_in(frame.f_code) or frame.f_locals.get(_WORKER) is not thread:
-        return False
-    answer = frame.f_locals.get("future")
-    return not (isinstance(answer, asyncio.Future) and answer.done())
-
-
-def _request_that_waits_for(thread: threading.Thread) -> Any:
-    """The request whose endpoint this thread runs, by the coroutine that waits for it."""
-    loops = {loop_run_by(stack) for stack in sys._current_frames().values()} - {None}
-    for loop in loops:
-        for task in asyncio.all_tasks(loop):
+def _request_that_waits_for_this() -> Any:
+    """The request whose endpoint this thread runs, by the coroutine that waits for the
+    answer. A thread may be busy for the next request before the coroutine of the last one
+    has woken up, but that one waits for another answer."""
+    for answer in answers_in(stack()):
+        for task in asyncio.all_tasks(answer.get_loop()):
             frames = list(frames_of(task))
-            if any(_is_run_by(thread, frame) for frame in frames):
+            if any(waited is answer for waited in answers_in(frames)):
                 return next(_requests_in(frames), None)
     return None
 
 
 def _request() -> Any:
     """The request being answered here, or ``None``."""
-    on_the_way = list(_requests_in(_stack()))
+    on_the_way = list(_requests_in(stack()))
     # The outermost comes last.
-    return on_the_way[-1] if on_the_way else _request_that_waits_for(threading.current_thread())
+    return on_the_way[-1] if on_the_way else _request_that_waits_for_this()
 
 
 def _current_task() -> asyncio.Task[Any] | None:
