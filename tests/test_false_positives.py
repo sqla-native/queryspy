@@ -1,7 +1,7 @@
 """The false-positive gate.
 
-Constitution rule 3: a false positive is worse than a missed detection. A linter
-that flags correctly-written code gets uninstalled the same day, so these carry
+Section 2 of the guidelines: false alarms on common, correct code block a release. A
+linter that flags correctly-written code gets uninstalled the same day, so these carry
 the same weight as the detection tests.
 
 Every case here is code a reviewer would sign off on. None of it may produce a

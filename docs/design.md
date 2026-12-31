@@ -197,12 +197,17 @@ one that fetched the rows, and not a stand-in for the session that the suite wro
 them all, index or not. What a test can compare reliably is the columns a query
 filters by and the columns the indexes start with.
 
-## A false positive is worse than a missed detection
+## False alarms and missed detections
 
-A tool that flags correct code gets uninstalled the same day. A missed N+1 costs
-some latency; a false alarm costs the tool its credibility. The false-positive
-suite is a release gate weighted equally with the detection suite, and when a
-signal is ambiguous the library stays quiet.
+A tool that flags correct code gets uninstalled the same day, so a false alarm on common,
+correct code blocks a release. The false-positive suite is a release gate weighted equally
+with the detection suite.
+
+A miss has a cost too: nobody sees it, and a green run says that the code is fine. So where
+queryspy leaves a repeat out, as it does for pages and chunks, the rule for it is narrow,
+and a test holds the closest real N+1 that must still be reported. For rare cases, what
+counts is how often each side happens in real code. Where that does not settle it, queryspy
+stays quiet.
 
 ## Quality gates
 

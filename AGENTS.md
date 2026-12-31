@@ -16,9 +16,11 @@ wrong and expensive to get wrong.
 2. **`lazy_loaded_from` — never `is_relationship_load` — is the lazy-load
    discriminator.** `is_relationship_load` is True for `selectinload` and
    `subqueryload` too, so keying on it flags the *fix* as the bug.
-3. **A false positive is worse than a missed detection.**
+3. **False alarms on common, correct code block a release.**
    `tests/test_false_positives.py` is a release gate, equal in weight to the
-   detection suite. When in doubt, do not report.
+   detection suite. For rare cases, weigh how often each side happens in real code.
+   Every excuse must be narrow, and must have a test for the closest real N+1 that it
+   must still report. When that does not settle it, do not report.
 
 ## Before opening a PR
 

@@ -194,7 +194,7 @@ why it rotted, and it is the first rule below.
   `_frames.py`). CI runs the examples' strict gate on 3.11 as well as a newer
   Python, so a baseline recorded on one is proven on the other.
 
-### 2. A false positive is worse than a missed detection
+### 2. False alarms on common, correct code block a release
 
 A linter that flags correctly-written code gets uninstalled the same day. The
 false-positive suite (`tests/test_false_positives.py`) therefore carries the
@@ -229,8 +229,15 @@ habit in each function, run under the plugin with every kind turned on, and comp
 with what `catalogue.py` promises. A known gap is written there too, and closing one
 fails the suite until it is moved to the promises. A new kind adds its cases there.
 
-When in doubt, do not report. A missed N+1 costs the user some latency; a false
-alarm costs the library its credibility.
+Common code comes first, but a miss is not free. A false alarm is seen, and can be
+silenced with `ignore()`, a threshold or the baseline. A missed N+1 is seen by nobody, and
+a green run says that the code is fine. Only false alarms get reported to us, so excuses
+pile up unless something holds them back:
+
+- For rare cases, weigh how often each side happens in real code.
+- Every excuse must be narrow, and must have a test for the closest real N+1 that it must
+  still report.
+- When that does not settle it, do not report.
 
 ### 3. Declined by measurement, not by omission
 
