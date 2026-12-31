@@ -25,10 +25,11 @@ from sqlalchemy.sql import operators, visitors
 from sqlalchemy.sql.elements import BindParameter, ClauseElement
 from sqlalchemy.sql.selectable import TextualSelect
 
+from ._excuses import Excuse
 from ._internals import is_known, limit_of, offset_of
 from ._sql import render
 
-__all__ = ["is_batched", "is_one_question"]
+__all__ = ["batched_as", "is_one_question"]
 
 _RANGES = frozenset({operators.gt, operators.ge, operators.lt, operators.le})
 
@@ -327,13 +328,13 @@ def _may_be_pages(statement: Any) -> bool:
     return "LIMIT" in render(statement)
 
 
-def is_batched(
+def batched_as(
     runs: Iterable[tuple[Any, Any]],
     is_split: Callable[[], bool],
     is_per_item: Callable[[], bool],
-) -> bool:
+) -> Excuse | None:
     """Whether these runs of one statement, each given as the statement and the
-    parameters it was executed with, page through a result or split one list.
+    parameters it was executed with, page through a result or split one list, and which.
 
     ``is_split`` tells whether the code around them splits a list, which decides about
     pieces that are too short to be sure of. ``is_per_item`` tells whether it asks from
@@ -341,16 +342,20 @@ def is_batched(
     runs = list(runs)
     try:
         if _may_be_pages(runs[0][0]):
-            return True
+            return Excuse.PAGES
         known = _same_but_for_the_cursor(runs)
-        return bool(known) and (
-            _is_walk(known, is_per_item) or _is_chunked(known, is_split) or _is_split_by_key(known)
-        )
+        if not known:
+            return None
+        if _is_walk(known, is_per_item):
+            return Excuse.PAGES
+        if _is_chunked(known, is_split):
+            return Excuse.CHUNKS
+        return Excuse.KEY_RANGES if _is_split_by_key(known) else None
     except Exception:
         # The values are of the application's own types, and comparing them can
         # raise anything: two arrays have no truth value, a date and a number no
         # order. Nothing was recognised, so nothing is excused.
-        return False
+        return None
 
 
 def is_one_question(runs: Iterable[tuple[Any, Any]]) -> bool:

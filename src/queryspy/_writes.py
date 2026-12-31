@@ -20,7 +20,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.elements import BindParameter
 
-from ._batches import is_batched
+from ._batches import batched_as
+from ._excuses import Excuse
 from ._internals import values_of_many_rows
 from ._purpose import goes_in_rounds, splits_a_list, starts_from_each_item
 from ._sql import write_after_ctes
@@ -150,18 +151,17 @@ def _until_nothing_is_left(group: list[QueryRecord]) -> bool:
     try:
         return all(values == first for values in rest)
     except Exception:
-        # As in ``is_batched``: comparing the application's own types can raise.
+        # As in ``batched_as``: comparing the application's own types can raise.
         return False
 
 
-def writes_on_purpose(group: list[QueryRecord]) -> bool:
-    return (
-        _in_savepoints_of_their_own(group)
-        or _until_nothing_is_left(group)
-        or goes_in_rounds(group)
-        or is_batched(
-            ((record.statement, record.parameters) for record in group),
-            is_split=partial(splits_a_list, group),
-            is_per_item=partial(starts_from_each_item, group),
-        )
+def writes_on_purpose(group: list[QueryRecord]) -> Excuse | None:
+    if _in_savepoints_of_their_own(group) or _until_nothing_is_left(group):
+        return Excuse.CERTAIN
+    if goes_in_rounds(group):
+        return Excuse.ROUNDS
+    return batched_as(
+        ((record.statement, record.parameters) for record in group),
+        is_split=partial(splits_a_list, group),
+        is_per_item=partial(starts_from_each_item, group),
     )

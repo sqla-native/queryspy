@@ -159,6 +159,31 @@ It fails nothing. A block that no test reaches is not listed, nor one that names
 run did not look for. For `unused_eager_load` and `unused_column` a block counts as needed
 whenever it has a query in it.
 
+## Repeats that look deliberate
+
+Some repeats are left out for how they look: the values move on like
+[pages](detectors.md#paging-and-chunks), or the loop cuts a list or waits for an answer. That
+can be wrong, so the end of a run says how many there were:
+
+```text
+queryspy: 3 repeats look deliberate and were not reported: chunks of a list (1), pages of a result (2)
+  run with -v to see where
+```
+
+With `-v` it names each place:
+
+```text
+queryspy: 3 repeats look deliberate and were not reported:
+  - chunks of a list at app/export.py:31 in write_all(), 12 times
+  - pages of a result at app/export.py:18 in customers(), 40 times
+  - pages of a result at app/moments.py:262 in ask_for_new(), 2 times
+```
+
+The last one is worth a look: a function that asks something of each new moment has no pages.
+The line is no finding. It fails nothing, and reports and baselines do not have it. It covers
+the kinds that fail a test, or every kind that is looked for when the run writes a report or
+uses a baseline.
+
 ## Ignoring something everywhere
 
 What a project never wants to hear about goes in its configuration, one on each line:

@@ -30,6 +30,7 @@ from ._baseline import save as save_baseline
 from ._baseline import split as split_baseline
 from ._baseline import stale as stale_entries
 from ._detect import DEFAULT_THRESHOLD, Finding
+from ._excuses import Excuse, Excused, say_what_was_excused
 from ._frames import AppFrame
 from ._ignore_list import Rule, keep_reported, parse_rules
 from ._internals import lost_parts, note_lost
@@ -57,12 +58,14 @@ _NOTES: pytest.StashKey[list[Note]] = pytest.StashKey()
 _SET_UPS: pytest.StashKey[SetUps] = pytest.StashKey()
 _HIDING: pytest.StashKey[list[tuple[str, bool]]] = pytest.StashKey()
 """Every ``ignore()`` and exemption that a test came by, and whether it hid something."""
+_EXCUSED: pytest.StashKey[list[Excused]] = pytest.StashKey()
 _DESELECTIONS: pytest.StashKey[int] = pytest.StashKey()
 """How many times a plugin, or pytest itself, said that it leaves tests out."""
 _IS_TEST_FILE: pytest.StashKey[Callable[[str], bool]] = pytest.StashKey()
 _WORKER_NOTES_KEY = "queryspy_notes"
 _WORKER_SET_UPS_KEY = "queryspy_set_ups"
 _WORKER_HIDING_KEY = "queryspy_hiding"
+_WORKER_EXCUSED_KEY = "queryspy_excused"
 _WORKER_DESELECTIONS_KEY = "queryspy_deselections"
 _WORKER_PARTS_KEY = "queryspy_lost_parts"
 _WORKER_OUTPUT_KEY = "queryspy_findings"
@@ -208,6 +211,7 @@ def _set_ups(config: pytest.Config) -> SetUps:
             "kinds": _session_fail_on(config) - _N_PLUS_ONE - SUITE_KINDS,
         },
         hiding=_hiding(config),
+        excused=_excused(config),
     )
 
 
@@ -394,7 +398,11 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, Any]:
         result = yield
 
     root = str(item.config.rootpath)
-    found = _not_ignored(item.config, recorder.findings(threshold=policy.threshold))
+    excused: list[Excused] = []
+    found = _not_ignored(item.config, recorder.findings_and(excused, threshold=policy.threshold))
+    _excused(item.config).extend(
+        each for each in excused if policy.collect or each.finding.kind in policy.fail_on
+    )
     if policy.takes_notes:
         _notes(item.config).extend(notes_from(uses(recorder.loads), item.nodeid))
     if policy.collect:
@@ -440,6 +448,10 @@ def _as_an_option(rule: Rule) -> str:
 
 def _hiding(config: pytest.Config) -> list[tuple[str, bool]]:
     return config.stash.setdefault(_HIDING, [])
+
+
+def _excused(config: pytest.Config) -> list[Excused]:
+    return config.stash.setdefault(_EXCUSED, [])
 
 
 def _collected(config: pytest.Config) -> list[Finding]:
@@ -557,6 +569,10 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         ]
         output[_WORKER_SET_UPS_KEY] = [_encode(finding) for finding in _from_set_ups(config)]
         output[_WORKER_HIDING_KEY] = [list(note) for note in _hiding(config)]
+        output[_WORKER_EXCUSED_KEY] = [
+            {"finding": _encode(each.finding), "excuse": each.excuse.name}
+            for each in _excused(config)
+        ]
         output[_WORKER_DESELECTIONS_KEY] = config.stash.get(_DESELECTIONS, 0)
         output[_WORKER_PARTS_KEY] = [part.name for part in lost_parts()]
         return
@@ -567,6 +583,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         config, deselections=config.stash.get(_DESELECTIONS, 0)
     )
     judged = whole and exitstatus == pytest.ExitCode.OK
+    _say_what_was_excused(config, reporter, root)
     _report_set_ups(session, findings, reporter, root)
     if judged:
         _judge(session, findings, reporter, root)
@@ -577,6 +594,17 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
             _note(reporter, "queryspy: baseline left unchanged because the run is incomplete")
         return
     _handle_baseline(session, findings, root, whole=whole, judged=judged)
+
+
+def _say_what_was_excused(config: pytest.Config, reporter: Any, root: str) -> None:
+    rules = config.stash.get(_RULES, ())
+    excused = [
+        each for each in _excused(config) if keep_reported([each.finding], rules, root=root)[0]
+    ]
+    if excused:
+        with_places = config.get_verbosity() > 0
+        lines = say_what_was_excused(excused, root=root, with_places=with_places)
+        _note(reporter, "\n\n" + "\n".join(lines))
 
 
 def _say_what_is_missing(config: pytest.Config, reporter: Any) -> bool:
@@ -702,6 +730,10 @@ def pytest_testnodedown(node: Any, error: object) -> None:
     if _SET_UPS in config.stash:
         config.stash[_SET_UPS].found.extend(map(_decode, output.get(_WORKER_SET_UPS_KEY, ())))
     _hiding(config).extend((what, of_use) for what, of_use in output.get(_WORKER_HIDING_KEY, ()))
+    _excused(config).extend(
+        Excused(_decode(each["finding"]), Excuse[each["excuse"]])
+        for each in output.get(_WORKER_EXCUSED_KEY, ())
+    )
     note_lost(output.get(_WORKER_PARTS_KEY, ()))
     config.stash[_DESELECTIONS] = max(
         config.stash.get(_DESELECTIONS, 0), output.get(_WORKER_DESELECTIONS_KEY, 0)

@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A run says which repeats it left out for how they look**, such as pages of a result or
+  chunks of a list, and with `-v` where they are. These rules go by values and by the source of
+  the loop, so one can be wrong, and until now nobody could see it. The line is no finding: it
+  fails nothing, and reports and baselines do not have it.
+
 ## [0.14.0] - 2026-12-30
 
 ### Changed

@@ -38,7 +38,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from ._batches import is_batched, is_one_question
+from ._batches import batched_as, is_one_question
+from ._excuses import Excuse, Excused
 from ._kinds import CALL_IN_TRANSACTION, CARTESIAN_LOAD, KINDS, WRITE_LOOP
 from ._loads import Use, uses
 from ._purpose import (
@@ -212,12 +213,14 @@ class _Repeats:
     claimed: set[int] = field(default_factory=set)
     of_use: set[Ignore] = field(default_factory=set)
     """The ``ignore()`` blocks around what was found, for a search that does not heed them."""
+    excused: list[Excused] | None = None
+    """Where to put what repeats and is not reported for how it looks, if anywhere."""
 
     def find(
         self,
         kind: str,
         key: Callable[[QueryRecord], str | None],
-        is_deliberate: Callable[[list[QueryRecord]], bool],
+        excuse_for: Callable[[list[QueryRecord]], Excuse | None],
     ) -> list[Finding]:
         findings: list[Finding] = []
         for label, steps in self._group(kind, key).items():
@@ -226,9 +229,7 @@ class _Repeats:
                 for step, indices in steps.items()
                 if len(indices) >= self.threshold and not self.asked_for(step)
             ]
-            excused = [group for group in groups if is_deliberate(self._at(group))]
-            self.claimed.update(*excused)
-            repeated = [group for group in groups if group not in excused]
+            repeated = self._not_excused(kind, label, groups, excuse_for)
             if not repeated:
                 continue
             places: dict[tuple[_Place, _Place], list[list[int]]] = defaultdict(list)
@@ -249,6 +250,25 @@ class _Repeats:
                     if kind in block.kinds
                 )
         return findings
+
+    def _not_excused(
+        self,
+        kind: str,
+        label: str,
+        groups: list[list[int]],
+        excuse_for: Callable[[list[QueryRecord]], Excuse | None],
+    ) -> list[list[int]]:
+        repeated = []
+        for group in groups:
+            records = self._at(group)
+            excuse = excuse_for(records)
+            if excuse is None:
+                repeated.append(group)
+                continue
+            self.claimed.update(group)
+            if self.excused is not None and excuse is not Excuse.CERTAIN:
+                self.excused.append(Excused(_build(kind, label, records), excuse))
+        return repeated
 
     def _by_place(self, group: list[int]) -> dict[_Place, list[int]]:
         """The places of a group that repeat enough to be one each. Fixing one, or putting
@@ -307,24 +327,31 @@ def _once_for_one_parent(group: list[QueryRecord]) -> bool:
     return len(parents) == 2 and None is not parents[0] == parents[1]
 
 
-def _once_or_in_rounds(group: list[QueryRecord]) -> bool:
-    return _once_for_one_parent(group) or goes_in_rounds(group)
+def _in_rounds(group: list[QueryRecord]) -> Excuse | None:
+    return Excuse.ROUNDS if goes_in_rounds(group) else None
 
 
-def _on_purpose(group: list[QueryRecord]) -> bool:
+def _once_or_in_rounds(group: list[QueryRecord]) -> Excuse | None:
+    return Excuse.CERTAIN if _once_for_one_parent(group) else _in_rounds(group)
+
+
+def _on_purpose(group: list[QueryRecord]) -> Excuse | None:
     """Whether one statement repeats because the work is done that way: a page or a
     piece of a list at a time, or until its answer changes."""
     runs = [(record.statement, record.parameters) for record in group]
-    if is_batched(runs, lambda: splits_a_list(group), lambda: starts_from_each_item(group)):
-        return True
-    return (is_one_question(runs) and waits_for_an_answer(group)) or goes_in_rounds(group)
+    batched = batched_as(runs, lambda: splits_a_list(group), lambda: starts_from_each_item(group))
+    if batched is not None:
+        return batched
+    if is_one_question(runs) and waits_for_an_answer(group):
+        return Excuse.ANSWER
+    return _in_rounds(group)
 
 
-def _waits_for_one_object(group: list[QueryRecord]) -> bool:
+def _waits_for_one_object(group: list[QueryRecord]) -> Excuse | None:
     """Whether one object is refreshed until it is what the application waits for."""
     keys = {record.parent for record in group}
     is_one = len(keys) == 1 and keys != {None}
-    return (is_one and waits_for_an_answer(group)) or goes_in_rounds(group)
+    return Excuse.ANSWER if is_one and waits_for_an_answer(group) else _in_rounds(group)
 
 
 def _statement_key(record: QueryRecord) -> str | None:
@@ -340,13 +367,15 @@ def detect(
     threshold: int = DEFAULT_THRESHOLD,
     by_step: bool = False,
     asked_for: AskedFor = _never,
+    excused: list[Excused] | None = None,
 ) -> list[Finding]:
     """Return every problem visible in one recording window, worst first.
 
     ``by_step`` counts repeats within each step of the test instead of over the
-    whole window, so the same call made twice in a test is not a loop.
+    whole window, so the same call made twice in a test is not a loop. What a rule left
+    out for how it looks goes to ``excused``.
     """
-    findings = _reads_of(_Repeats(records, threshold, by_step, asked_for))
+    findings = _reads_of(_Repeats(records, threshold, by_step, asked_for, excused=excused))
     findings.sort(key=lambda f: (-f.count, f.label))
     return findings
 
@@ -365,9 +394,10 @@ def detect_writes(
     threshold: int,
     by_step: bool,
     asked_for: AskedFor = _never,
+    excused: list[Excused] | None = None,
 ) -> list[Finding]:
     """One finding per statement that wrote its rows one at a time."""
-    findings = _writes_of(_Repeats(records, threshold, by_step, asked_for))
+    findings = _writes_of(_Repeats(records, threshold, by_step, asked_for, excused=excused))
     return [replace(finding, label=describe(finding.sql)) for finding in findings]
 
 
