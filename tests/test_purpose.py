@@ -302,6 +302,10 @@ AFTER_EACH = {
         for name in NAMES:
             session.execute(AFTER.where(tuple_(User.name, User.id) > (name, 0))).all()
     """,
+    "by two columns that end alike": """
+        for number in (1, 2, 3):
+            session.execute(AFTER.where(tuple_(User.id, User.name) > (number, "u"))).all()
+    """,
     "by two columns that change": """
         for number, name in enumerate(NAMES):
             session.execute(AFTER.where(tuple_(User.name, User.id) > (name, number))).all()

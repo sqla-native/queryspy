@@ -115,6 +115,13 @@ DELIBERATE = {
         for ids in (range(1, 51), range(51, 101))
     ],
     "pages by two columns": [_after_row(*row) for row in ((0, 0), (1, 10), (1, 20), (2, 5))],
+    "pages by two columns that end alike": [_after_row(n, 2) for n in (1, 2, 3, 4)],
+    "pages by two columns that end alike, written out": [
+        _after_row_written_out(n, 2) for n in (4, 3, 2, 1)
+    ],
+    "pages by two columns that end alike, with a limit after them": [
+        _after_row(n, 2).where(Address.id < 99) for n in (1, 2, 3, 4)
+    ],
     "pages by two columns, a short one at the end": [
         _after_row(*row) for row in ((0, 7), (1, 10), (1, 20), (1, 23))
     ],
@@ -182,6 +189,19 @@ DELIBERATE = {
 }
 
 LOOPS = {
+    "a few after each of several rows, back and forth": [
+        _after_row(*row) for row in ((1, 60), (1, 80), (1, 40), (1, 60), (3, 80))
+    ],
+    "a few after each of several rows of one group, with a limit after them": [
+        _after_row(1, n).where(Address.id < 99) for n in (10, 11, 12)
+    ],
+    "a limit that moves before a row that does not": [
+        select(Address.id)
+        .where(Address.id > n, tuple_(Address.user_id, Address.id) > (1, 2))
+        .limit(10)
+        for n in (1, 2, 3)
+    ],
+    "rows that end alike, back and forth": [_after_row(n, 2) for n in (1, 3, 2)],
     "a few after each of several rows": [
         _after_row(*row) for row in ((1, 10), (1, 11), (1, 12), (2, 5))
     ],

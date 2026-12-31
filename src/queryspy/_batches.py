@@ -275,13 +275,19 @@ def _is_walk(
     if not _all_equal(run.offset for run in runs):
         cursor = [run.offset for run in runs]
         return _all_equal(run.bounds for run in runs) and _is_cursor(cursor, size)
-    bounds = zip(runs[0].ways, zip(*(run.bounds for run in runs), strict=True), strict=True)
-    moving = [(way, bound) for way, bound in bounds if not _all_equal(bound)]
-    if len(moving) == 1:
-        return _is_walk_by_key(*moving[0], size, is_per_item, goes_over_items)
+    ways, bounds = runs[0].ways, list(zip(*(run.bounds for run in runs), strict=True))
+    moving = [place for place, bound in enumerate(bounds) if not _all_equal(bound)]
+    # Where each page ends at the second line of another customer, only the customer of
+    # ``(customer, line) > (5, 2)`` moves. The values of a row have no way of their own.
+    ends_alike = len(moving) == 1 and ways[moving[0]] == 0 and 0 in ways[moving[0] + 1 :]
+    if len(moving) == 1 and not (runs[0].after_a_row and ends_alike):
+        (place,) = moving
+        return _is_walk_by_key(ways[place], bounds[place], size, is_per_item, goes_over_items)
     # Two limits that move without being one position ask for the first few of
     # each month, say.
-    rows = list(zip(*(bound for _, bound in moving), strict=True))
+    if ends_alike:
+        moving.append(moving[0] + 1)
+    rows = list(zip(*(bounds[place] for place in moving), strict=True))
     found = bool(rows) and runs[0].after_a_row and _moves_on(rows, size)
     return found and (size >= _SMALLEST_CHUNK or not is_per_item())
 
@@ -313,15 +319,14 @@ def _moves_on(rows: Sequence[tuple[Any, ...]], size: int) -> bool:
     sorted by first moves one way or stays, and no page comes twice or overlaps."""
     first = [row[0] for row in rows]
     one_way = all(a <= b for a, b in pairwise(first)) or all(a >= b for a, b in pairwise(first))
+    steps = list(pairwise(rows))
+    # While only the last one moves, it is a key like any other.
+    within = [(a[-1], b[-1]) for a, b in steps if a[:-1] == b[:-1]]
     return (
         one_way
-        and all(a != b for a, b in pairwise(rows))
-        # While only the last one moves, it is a key like any other.
-        and all(
-            _full_pages([a[-1], b[-1], b[-1]], size)
-            for a, b in list(pairwise(rows))[:-1]
-            if a[:-1] == b[:-1]
-        )
+        and all(a != b for a, b in steps)
+        and len({a < b for a, b in within}) < 2
+        and all(_full_pages([a[-1], b[-1], b[-1]], size) for a, b in steps[:-1] if a[:-1] == b[:-1])
     )
 
 

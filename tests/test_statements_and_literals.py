@@ -64,6 +64,7 @@ USERS = User.__table__
             "SELECT * FROM t WHERE id = ANY(ARRAY[?, ?])",
         ),
         ("SELECT array['a']", "SELECT array[?]"),
+        ("SELECT tag_array[1] FROM t", "SELECT tag_array[1] FROM t"),
         ("SELECT * FROM t WHERE t.a[1] = 2", "SELECT * FROM t WHERE t.a[1] = ?"),
         # bound parameters, in every paramstyle, are already placeholders
         ("SELECT * FROM t WHERE id = :id_1", "SELECT * FROM t WHERE id = :id_1"),
