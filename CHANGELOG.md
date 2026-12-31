@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **The `fix:` line goes by the shape of the query.** A repeat that had the same values every
+  time says to run it once. A count or a sum for each item says to group, the newest row of each
+  to number the rows, an `EXISTS` to ask once which have any, an upsert not to use `add_all()`,
+  and the columns of a subclass to use `selectin_polymorphic()`. The column that the query looks
+  for is named: `select(...).where(address.user_id.in_(ids))`.
+
 ### Fixed
 
 - **Waiting for an answer is recognised in more of the ways to write it:** when the answer gets

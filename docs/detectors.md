@@ -48,9 +48,10 @@ for user in session.scalars(select(User)).all():
 ```
 
 The same signal fires for attributes refreshed after a commit — SQLAlchemy
-expires them by default, so touching them reloads per instance. The two share a
-signature at the event level, so the hint names both causes: `undefer()` for a
-deferred column, `expire_on_commit=False` for the refresh case.
+expires them by default, so touching them reloads per instance. Where the query does not tell
+the two apart, the hint names both causes: `undefer()` for a deferred column,
+`expire_on_commit=False` for the refresh case. The columns of a subclass that has a table of its
+own load the same way, and the hint is `selectin_polymorphic()`.
 
 ## repeated_statement
 
@@ -102,6 +103,18 @@ Suites that adopted queryspy before 0.7 and are not ready for the Core and
 `text()` loops yet can keep the old scope with `queryspy_orm_only = true` (or
 `record(orm_only=True)`): only statements the ORM runs as a `SELECT` are
 recorded. The query count and budgets still cover every statement.
+
+### What to do instead
+
+The `fix:` line goes by what the query asks for:
+
+| The query, for each item | What does it for all of them |
+| --- | --- |
+| rows by a key | `select(...).where(order.id.in_(ids))` |
+| the same values every time | run it once, before the loop |
+| a count, a sum, a maximum | the same function with `group_by()` |
+| whether there is any | the keys that have one, `distinct()` |
+| the newest one, or the first few | `func.row_number()` over the rows of each |
 
 ### Where the loop is
 

@@ -159,6 +159,13 @@ class Finding:
     origin: str | None = None
     """Where this finding came from, when something upstream knows - the pytest
     plugin fills in the test node id. Detection never sets it."""
+    same_values: bool = False
+    """Whether a repeated statement was given the same values every time, so that one run
+    would do."""
+
+
+def _runs(group: list[QueryRecord]) -> list[tuple[Any, Any]]:
+    return [(record.statement, record.parameters) for record in group]
 
 
 def _build(kind: str, label: str, group: list[QueryRecord]) -> Finding:
@@ -172,6 +179,7 @@ def _build(kind: str, label: str, group: list[QueryRecord]) -> Finding:
         entity=first.entity,
         uselist=first.uselist,
         loop=_loop(first),
+        same_values=kind == "repeated_statement" and is_one_question(_runs(group)),
     )
 
 
@@ -348,7 +356,7 @@ def _once_or_in_rounds(group: list[QueryRecord]) -> Excuse | None:
 def _on_purpose(group: list[QueryRecord]) -> Excuse | None:
     """Whether one statement repeats because the work is done that way: a page or a
     piece of a list at a time, or until its answer changes."""
-    runs = [(record.statement, record.parameters) for record in group]
+    runs = _runs(group)
     batched = batched_as(
         runs,
         lambda: splits_a_list(group),

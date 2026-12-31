@@ -21,7 +21,7 @@ Queries often live in functions of their own, with the loop somewhere else. Then
   triggered from app/queries.py:9 in user_by_id()
   in the loop at app/reports.py:34 in monthly_report()
   SELECT user.id, user.name FROM user WHERE user.id = :id_1
-  fix: fetch User in one statement - e.g. select(...).where(...id.in_(ids)) - instead of one query per item
+  fix: fetch User in one statement - e.g. select(...).where(user.id.in_(ids)) - instead of one query per item
 ```
 
 ## Install
