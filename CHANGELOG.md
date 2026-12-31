@@ -19,6 +19,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **With anyio 4.17, requests that a test sends at the same time to plain `def` endpoints of
+  FastAPI or Starlette were reported as a repeat.** anyio 4.17 also keeps its threads from one
+  test to the next. Their queries now belong to the test whose event loop they work for, where
+  they could be left out of its findings and its budget before.
 - One list loaded in chunks is no longer reported when the statement names the list twice, as in
   `or_(T.a.in_(chunk), T.b.in_(chunk))`.
 

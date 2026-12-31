@@ -587,22 +587,43 @@ def test_a_thread_that_no_request_waits_for() -> None:
     assert asked.answers == [None]
 
 
+def test_a_thread_whose_answer_nobody_waits_for() -> None:
+    asked = _Asked()
+
+    def work(future: asyncio.Future[None]) -> None:
+        asked.ask()
+        assert not future.done()
+
+    async def main() -> None:
+        given_up = asyncio.get_running_loop().create_future()
+        thread = threading.Thread(target=work, args=(given_up,))
+        thread.start()
+        thread.join()
+
+    asyncio.run(main())
+    assert asked.answers == [None]
+
+
 def test_a_thread_that_is_handed_on() -> None:
     """The next request may get the thread before the one that had it wakes up."""
     asked = _Asked()
     mine = _http()
 
-    async def answer(scope: Any, worker: threading.Thread, future: asyncio.Future[None]) -> None:
+    async def answer(scope: Any, future: asyncio.Future[None]) -> None:
         await asyncio.sleep(0.05)
-        assert None not in (scope, worker, future)
+        assert None not in (scope, future)
+
+    def work(future: asyncio.Future[None]) -> None:
+        asked.ask()
+        assert not future.done()
 
     async def main() -> None:
-        thread = threading.Thread(target=asked.ask)
         over = asyncio.get_running_loop().create_future()
         over.set_result(None)
-        tasks = [asyncio.create_task(answer(_http(), thread, over)) for _ in range(20)]
+        tasks = [asyncio.create_task(answer(_http(), over)) for _ in range(20)]
         waiting = asyncio.get_running_loop().create_future()
-        tasks.append(asyncio.create_task(answer(mine, thread, waiting)))
+        tasks.append(asyncio.create_task(answer(mine, waiting)))
+        thread = threading.Thread(target=work, args=(waiting,))
         await asyncio.sleep(0)
         thread.start()
         thread.join()

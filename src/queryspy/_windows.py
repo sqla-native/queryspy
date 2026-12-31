@@ -15,11 +15,13 @@ A thread starts with an empty context, though, and a ``ThreadPoolExecutor`` does
 copy one. In a server nobody can say whose work such a thread does. In a test run
 there is one test at a time, so a thread that began while the test was running does the
 work of that test: the plugin lets its window adopt it. A thread that was there before,
-such as one that polls for the whole session, belongs to nobody.
+such as one that polls for the whole session, belongs to nobody, unless an event loop
+of the test has given it something to do.
 """
 
 from __future__ import annotations
 
+import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -30,6 +32,7 @@ from weakref import WeakSet
 
 from ._frames import AppFrame
 from ._kinds import KINDS
+from ._tasks import answers_in, loop_run_by, stack
 
 if TYPE_CHECKING:
     from ._recorder import Recorder
@@ -80,6 +83,19 @@ class _Adopter:
     )
     """The threads that were there first."""
 
+    def has(self, thread: threading.Thread) -> bool:
+        return thread not in self.others or self._gave_out_the_work_here()
+
+    def _gave_out_the_work_here(self) -> bool:
+        """Whether this thread works for an event loop that began in the window. Since
+        4.17, anyio keeps its threads for whichever loop comes next."""
+        loops = {answer.get_loop() for answer in answers_in(stack())}
+        if not loops:
+            return False
+        running = sys._current_frames()
+        began = (thread for thread in threading.enumerate() if thread not in self.others)
+        return any(loop_run_by(running.get(thread.ident or 0)) in loops for thread in began)
+
 
 _adopters: list[_Adopter] = []
 """The windows that take in threads. Only a test run inside a test makes it two."""
@@ -90,7 +106,7 @@ def _adopter() -> _Adopter | None:
     if not _adopters or _active.get() != ():
         return None
     adopter = _adopters[-1]
-    if adopter.paused or threading.current_thread() in adopter.others:
+    if adopter.paused or not adopter.has(threading.current_thread()):
         return None
     return adopter
 

@@ -552,7 +552,8 @@ Those between the start and the end of the test function, wherever they run:
 
 - **threads** that start while the test runs count, a `ThreadPoolExecutor` for one, and
   `ignore()` reaches them too. A thread that was already running, started by an earlier test
-  or by the framework, belongs to no test. Outside pytest, `record()` covers its own thread
+  or by the framework, belongs to no test, unless it runs an endpoint for an event loop that
+  the test started. Outside pytest, `record()` covers its own thread
   and the tasks it starts
 - **set-up** does not count: fixtures, and `setUp()` and `asyncSetUp()` of a
   `unittest.TestCase`
