@@ -586,8 +586,8 @@ What runs after a `yield`, in `tearDown()` or in a cleanup is never looked at. p
 
 ## What it will not flag
 
-A tool that flags correct code gets uninstalled the same day, so the
-false-positive suite is a release gate weighted equally with detection. The
+A tool that flags correct code gets uninstalled the same day, so a false alarm on common,
+correct code blocks a release. The
 [scenarios page](scenarios.md) lists how much is checked, and what is known not to work.
 None of these produce a finding:
 
