@@ -203,6 +203,9 @@ A line is a kind, a label and, if need be, a place: the same way a
 stands for anything and is the only special character. The kind takes the names that
 `queryspy_fail_on` takes, and a line that cannot be read stops the run.
 
+A file in such a line ends in `.py` and has no space or colon in its name. For any other, write
+`*` where it differs: `app/my*views/users.py`, `app/report.*`.
+
 What is on the list is in no report and no baseline either. The queries still count towards
 a budget. A run of the whole suite that passes names the lines that hid nothing, next to the
 idle `ignore()` blocks.

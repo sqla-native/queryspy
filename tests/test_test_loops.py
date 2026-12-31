@@ -47,6 +47,41 @@ def serve(session, name, tries=2):
             return find(session, name)
         except KeyError:
             continue
+
+
+def cached(session, name, known):
+    \"\"\"One read for one name. Python jumps back from the ``except`` to the ``if``.\"\"\"
+    try:
+        found = known[name]
+    except KeyError:
+        with session.no_autoflush:
+            found = find(session, name)
+    if not found.name:
+        return None
+    return found.name
+
+
+def cached_names(session, names):
+    \"\"\"The same read for each of several names, which is a loop of the application.\"\"\"
+    found = []
+    for name in names:
+        try:
+            found.append({}[name])
+        except KeyError:
+            with session.no_autoflush:
+                found.append(find(session, name).name)
+    return found
+
+
+async def events():
+    yield 1
+
+
+async def look_up_and_wait(session, names):
+    for name in names:
+        find(session, name)
+        async for _ in events():
+            pass
 """
 
 
@@ -73,6 +108,7 @@ ASKED_FOR_IN_A_LOOP = [
     "for name in ('u0', 'u1'): serve(session, name)",
     "for name in ('u0', 'u1'): two_reads(session, name)",
     "for name in each(('u0', 'u1')): find(session, name)",
+    "for name in ('u0', 'u1'): cached(session, name, {})",
     "for name in ('u0', 'u1'):\n    names(session, 0, 2) if name is None else find(session, name)",
 ]
 
@@ -117,6 +153,8 @@ def test_it_is_when_asked_for(project: pytest.Pytester, body: str) -> None:
         "for first in (0, 1): names(session, first, first + 2)",
         "for last in (1, 2): names_below(session, last)",
         "for _ in range(1): n_plus_one(session)",
+        "for _ in range(1): cached_names(session, ('u0', 'u1'))",
+        "import asyncio\nfor _ in range(2): asyncio.run(look_up_and_wait(session, ('u0', 'u1')))",
         # A loop the bytecode does not show could as well be the application's.
         "list(map(lambda name: find(session, name), ('u0', 'u1')))",
     ],
