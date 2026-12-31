@@ -6,6 +6,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`ignore()` blocks of tasks that overlap.** When two tasks of a test each had a block open and
+  the one opened first closed first, the threads of the test went by the wrong one of the two.
+- **`unused_column` reported a column that a test had read,** when that test also loaded the same
+  relationship elsewhere without reading it.
+- **A listener that flushes a session of its own no longer ends the flush around it.** The rows
+  of the outer flush were then reported as a `write_loop`.
+- **A savepoint that has ended excuses nothing.** Writes in a loop passed for one savepoint per row
+  when another savepoint was opened and closed before each.
+- **`call_in_transaction` with several sessions on one connection,** as test suites often have it.
+  One that committed hid the open transaction of another.
+- **A higher `threshold` never reports more.** Two relationships that load the same table, each
+  below the threshold, were put together as a `repeated_statement`.
+- **Values in `ARRAY[1, 2]` are values.** A loop that writes them into its SQL is one
+  `repeated_statement`. A query snapshot with such an array needs an update.
+- **The next few rows after each of several `(a, b)` positions are reported** when their numbers
+  show that they overlap, as they are for a single column. They passed for pages.
+
+A baseline can gain entries from these.
+
 ## [0.15.0] - 2026-12-31
 
 ### Added

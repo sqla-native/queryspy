@@ -58,6 +58,13 @@ USERS = User.__table__
         ('SELECT "a""9" FROM t', 'SELECT "a""9" FROM t'),
         ("SELECT `c 9` FROM t", "SELECT `c 9` FROM t"),
         ("SELECT [c 9] FROM t", "SELECT [c 9] FROM t"),
+        # an array of PostgreSQL has brackets too, and what is in them are values
+        (
+            "SELECT * FROM t WHERE id = ANY(ARRAY[1, 22])",
+            "SELECT * FROM t WHERE id = ANY(ARRAY[?, ?])",
+        ),
+        ("SELECT array['a']", "SELECT array[?]"),
+        ("SELECT * FROM t WHERE t.a[1] = 2", "SELECT * FROM t WHERE t.a[1] = ?"),
         # bound parameters, in every paramstyle, are already placeholders
         ("SELECT * FROM t WHERE id = :id_1", "SELECT * FROM t WHERE id = :id_1"),
         ("SELECT * FROM t WHERE id = %(id_1)s", "SELECT * FROM t WHERE id = %(id_1)s"),

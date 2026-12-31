@@ -22,6 +22,7 @@ earlier belongs to the test, not to the code under test.
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 import weakref
 from dataclasses import dataclass
@@ -31,6 +32,13 @@ from sqlalchemy import Connection
 from sqlalchemy.orm import Session
 
 __all__ = ["OpenTransactions"]
+
+
+_SAVEPOINT = re.compile(
+    r"\s*(?:(?:RELEASE\s+|ROLLBACK\s+TO\s+)?SAVEPOINT|(?:SAVE|ROLLBACK)\s+TRANSACTION)\b",
+    re.IGNORECASE,
+)
+"""How each dialect opens and closes one. SQL Server has its own words."""
 
 
 def _actor() -> object:
@@ -83,17 +91,34 @@ class OpenTransactions:
     """The transactions one recording window has seen begin."""
 
     def __init__(self) -> None:
-        self._held: weakref.WeakKeyDictionary[Connection, _Held] = weakref.WeakKeyDictionary()
+        self._held: weakref.WeakKeyDictionary[Connection, list[_Held]] = weakref.WeakKeyDictionary()
+        """The oldest first. Tests often give one connection to every session."""
 
     def connection_began(self, connection: Connection) -> None:
-        self._held[connection] = _Held()
+        self._held[connection] = [_Held()]
 
     def session_began(self, session: Session, connection: Connection) -> None:
         # Fires after the connection's own event, so the session's view wins.
-        self._held[connection] = _Held(weakref.ref(session), weakref.ref(session.get_transaction()))
+        group = [
+            held
+            for held in self._held.get(connection, ())
+            if held.session is not None and held.is_open(connection)
+        ]
+        # And again for each savepoint, which begins nothing new.
+        if all(held.session is None or held.session() is not session for held in group):
+            began = weakref.ref(session.get_transaction())
+            group.append(_Held(weakref.ref(session), began))
+        self._held[connection] = group
 
     def statement(self, connection: Connection, sql: str, step: int | None) -> None:
-        held = self._held.get(connection)
+        """Nobody says which session sent it. With several it goes to the one that began
+        last, so that what one does never makes another look busy. The savepoint that a
+        session begins with is sent before it says that it began."""
+        if _SAVEPOINT.match(sql):
+            return
+        held = next(
+            (h for h in reversed(self._held.get(connection, ())) if h.is_open(connection)), None
+        )
         if held is not None:
             held.actor, held.step, held.sql = _actor(), step, sql
 
@@ -106,7 +131,8 @@ class OpenTransactions:
         transaction. ``session`` narrows the search to that session.
         """
         actor = _actor()
-        for connection, held in list(self._held.items()):
+        everything = [(conn, held) for conn, group in list(self._held.items()) for held in group]
+        for connection, held in everything:
             if held.actor != actor or held.step != step:
                 continue
             if session is not None and (held.session is None or held.session() is not session):

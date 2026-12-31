@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from itertools import count
 from typing import TYPE_CHECKING, Any
+from weakref import WeakKeyDictionary, ref
 
 from sqlalchemy import Connection, TextClause
 from sqlalchemy.orm import Session
@@ -22,7 +23,7 @@ from sqlalchemy.sql.elements import BindParameter
 
 from ._batches import batched_as
 from ._excuses import Excuse
-from ._internals import values_of_many_rows
+from ._internals import UNKNOWN, is_flushing, savepoint_name, values_of_many_rows
 from ._purpose import goes_in_rounds, goes_over_items, splits_a_list, starts_from_each_item
 from ._sql import write_after_ctes
 
@@ -36,7 +37,6 @@ __all__ = [
     "is_single_write",
     "on_before_flush",
     "on_flush_end",
-    "on_savepoint",
     "open_savepoint",
     "writes_on_purpose",
 ]
@@ -47,14 +47,18 @@ _WRITE = re.compile(
 
 _QUOTES = re.compile(r"[`\"\[\]]")
 
-_SAVEPOINT_KEY = "_queryspy_savepoint"
-_savepoints = count(1)
+_numbers = count(1)
+_connections: WeakKeyDictionary[Connection, int] = WeakKeyDictionary()
+"""A number for each. Two connections name their savepoints alike."""
 
 _flushes = count(1)
 
 
 @dataclass(frozen=True)
 class _Flush:
+    session: ref[Session]
+    outer: _Flush | None
+    """The flush that this one runs in: a listener may have a session of its own."""
     number: int = field(default_factory=lambda: next(_flushes))
     sent: set[str] = field(default_factory=set)
 
@@ -82,13 +86,25 @@ def describe(sql: str) -> str:
     return f"{match.group(1).upper()} {_QUOTES.sub('', match.group(2))}"
 
 
+def _flush_around(session: Session) -> _Flush | None:
+    """The innermost flush that still runs, of any other session."""
+    flush = _flushing.get()
+    while flush is not None:
+        other = flush.session()
+        # One that a listener refused to begin never says that it ended.
+        if other is not None and other is not session and is_flushing(other):
+            break
+        flush = flush.outer
+    return flush
+
+
 def on_before_flush(session: Session, flush_context: Any, instances: Any) -> None:
-    _flushing.set(_Flush())
+    _flushing.set(_Flush(ref(session), _flush_around(session)))
 
 
 def on_flush_end(session: Session, context: Any) -> None:
     """After a flush, and after the rollback of one that failed."""
-    _flushing.set(None)
+    _flushing.set(_flush_around(session))
 
 
 def is_repeated_in_flush(sql: str) -> bool:
@@ -112,15 +128,15 @@ def flush_writing(sql: str) -> int | None:
     return flush.number if flush is not None and _WRITE.match(sql) else None
 
 
-def on_savepoint(conn: Connection, name: str) -> None:
-    conn.info[_SAVEPOINT_KEY] = next(_savepoints)
-
-
-def open_savepoint(conn: Connection) -> int | None:
+def open_savepoint(conn: Connection) -> tuple[int, Any] | None:
     """Which savepoint a statement runs in, if it runs in one."""
     if not conn.in_nested_transaction():
         return None
-    return conn.info.get(_SAVEPOINT_KEY)
+    name = savepoint_name(conn)
+    if name is UNKNOWN:
+        # As if each statement had one of its own, which is no loop.
+        name = next(_numbers)
+    return _connections.setdefault(conn, next(_numbers)), name
 
 
 def _values(record: QueryRecord) -> tuple[Any, ...]:

@@ -281,7 +281,8 @@ def _is_walk(
         return _is_walk_by_key(*moving[0], size, is_per_item, goes_over_items)
     # Two limits that move without being one position ask for the first few of
     # each month, say.
-    found = bool(moving) and runs[0].after_a_row and _moves_on([bound for _, bound in moving])
+    rows = list(zip(*(bound for _, bound in moving), strict=True))
+    found = bool(rows) and runs[0].after_a_row and _moves_on(rows, size)
     return found and (size >= _SMALLEST_CHUNK or not is_per_item())
 
 
@@ -307,12 +308,21 @@ def _is_walk_by_key(
     return size >= _SMALLEST_CHUNK or not is_per_item()
 
 
-def _moves_on(moving: Sequence[Sequence[Any]]) -> bool:
+def _moves_on(rows: Sequence[tuple[Any, ...]], size: int) -> bool:
     """Whether several values together are the last row of the page before: the one
-    sorted by first moves one way or stays, and no page comes twice."""
-    first = moving[0]
+    sorted by first moves one way or stays, and no page comes twice or overlaps."""
+    first = [row[0] for row in rows]
     one_way = all(a <= b for a, b in pairwise(first)) or all(a >= b for a, b in pairwise(first))
-    return one_way and all(a != b for a, b in pairwise(zip(*moving, strict=True)))
+    return (
+        one_way
+        and all(a != b for a, b in pairwise(rows))
+        # While only the last one moves, it is a key like any other.
+        and all(
+            _full_pages([a[-1], b[-1], b[-1]], size)
+            for a, b in list(pairwise(rows))[:-1]
+            if a[:-1] == b[:-1]
+        )
+    )
 
 
 def _is_split_by_key(runs: list[_Values]) -> bool:

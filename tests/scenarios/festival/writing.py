@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from sqlalchemy import bindparam, delete, func, insert, select, text, update
+from sqlalchemy import bindparam, delete, event, func, insert, select, text, update
 from sqlalchemy.dialects.sqlite import insert as upsert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from .catalogue import found, silent
+from .database import blocking_engine
 from .market import Address, Area, Buyer, Order, OrderLine, Product, Stall, Voucher
 from .models import Genre, Show, Ticket, show_genre
 
@@ -233,6 +234,27 @@ def two_updates_of_different_things(session: Session) -> None:
     session.execute(update(Product).where(Product.id == 1).values(amount=1))
     session.execute(update(Stall).where(Stall.id == 1).values(name="Soup"))
     session.execute(update(Order).where(Order.id == 1).values(state="paid"))
+
+
+@found(write_loop="INSERT genre")
+def noted_elsewhere_for_every_area(session: Session) -> None:
+    """The areas are written by one flush. The notes are not: each has a session."""
+    elsewhere = blocking_engine()
+
+    def note(mapper: object, connection: object, area: Area) -> None:
+        with Session(elsewhere) as own:
+            own.add(Genre(name=f"note about {area.name}"))
+            own.flush()
+
+    event.listen(Area, "after_insert", note)
+    try:
+        area = None
+        for number in range(4):
+            area = Area(name=f"Part {number}", around=area)
+            session.add(area)
+        session.flush()
+    finally:
+        event.remove(Area, "after_insert", note)
 
 
 @found(write_loop="UPDATE ticket")

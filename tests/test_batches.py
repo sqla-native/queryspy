@@ -115,6 +115,9 @@ DELIBERATE = {
         for ids in (range(1, 51), range(51, 101))
     ],
     "pages by two columns": [_after_row(*row) for row in ((0, 0), (1, 10), (1, 20), (2, 5))],
+    "pages by two columns, a short one at the end": [
+        _after_row(*row) for row in ((0, 7), (1, 10), (1, 20), (1, 23))
+    ],
     "pages by two columns, all in one group": [_after_row(1, n) for n in (0, 10, 20)],
     "pages by two columns, written out": [
         _after_row_written_out(*row) for row in ((9, 0), (9, 10), (7, 3), (2, 60))
@@ -179,6 +182,12 @@ DELIBERATE = {
 }
 
 LOOPS = {
+    "a few after each of several rows": [
+        _after_row(*row) for row in ((1, 10), (1, 11), (1, 12), (2, 5))
+    ],
+    "a few before each of several rows, written out": [
+        _after_row_written_out(*row) for row in ((9, 10), (9, 11), (7, 3))
+    ],
     "pages by two columns, going back": [
         _after_row(*row) for row in ((1, 10), (3, 5), (2, 7), (4, 1))
     ],

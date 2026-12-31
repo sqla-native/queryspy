@@ -178,7 +178,7 @@ class QueryRecord:
     parent: Any = field(default=None, repr=False)
     """Which object a lazy load or a column load is for, by its identity in the database."""
 
-    savepoint: int | None = None
+    savepoint: tuple[int, Any] | None = None
     """Which savepoint a write ran in, if it ran in one."""
 
     @property
@@ -831,7 +831,6 @@ _LISTENERS: tuple[tuple[Any, str, Any], ...] = (
     (Session, "after_flush", _on_flush),
     (Session, "after_flush", _writes.on_flush_end),
     (Session, "after_soft_rollback", _writes.on_flush_end),
-    (Engine, "savepoint", _writes.on_savepoint),
     (Engine, "before_execute", _on_core_execute),
     (Engine, "before_cursor_execute", _on_cursor_execute),
     (Engine, "after_cursor_execute", _on_cursor_execute_done),

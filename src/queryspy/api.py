@@ -29,7 +29,7 @@ from ._kinds import (
 )
 from ._recorder import Recorder, _resolve_session, start, stop
 from ._report import render_findings, render_growth, render_statements, render_timing
-from ._windows import Ignore, pop_ignore, push_ignore
+from ._windows import Ignore, ignoring
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -196,16 +196,7 @@ def ignore(*kinds: str) -> AbstractContextManager[None]:
     named = parse_kinds(kinds) if kinds else frozenset(KINDS)
     if not named:
         raise ValueError("ignore() needs a kind to ignore; leave the name out for every kind")
-    return _ignoring(Ignore(named, written_at()))
-
-
-@contextmanager
-def _ignoring(block: Ignore) -> Iterator[None]:
-    previous = push_ignore(block)
-    try:
-        yield
-    finally:
-        pop_ignore(previous)
+    return ignoring(Ignore(named, written_at()))
 
 
 @contextmanager

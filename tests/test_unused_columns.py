@@ -46,6 +46,7 @@ from sqlalchemy.pool import StaticPool
 from sqlalchemy.types import UserDefinedType
 
 from queryspy import _columns, ignore, record
+from queryspy._loads import uses
 from queryspy._recorder import listeners_installed
 from queryspy._report import render_finding
 from queryspy._sql import render
@@ -278,6 +279,29 @@ def test_what_comes_with_an_unread_relationship_is_not_reported_too(engine: Engi
     with record(kinds="unused_column,unused_eager_load") as spy, Session(engine) as session:
         _through_selectinload(session)
     assert [finding.label for finding in spy.findings()] == ["Article.body"]
+
+
+def test_a_column_that_was_read_somewhere_below_an_unread_relationship(engine: Engine) -> None:
+    """Another function loads the same articles and reads none of them, which says nothing
+    about the one that does. The rest of the suite has to know that it did."""
+
+    def loaded_only(session: Session) -> None:
+        session.scalars(select(Author).options(selectinload(Author.articles))).all()
+
+    def read(session: Session) -> None:
+        for author in session.scalars(select(Author).options(selectinload(Author.articles))):
+            assert [article.body for article in author.articles]
+
+    with record(kinds="unused_column,unused_eager_load") as spy, Session(engine) as session:
+        loaded_only(session)
+        session.expunge_all()
+        read(session)
+    known = [(use.label, use.frame and use.frame.function, use.used) for use in uses(spy.loads)]
+    assert sorted(known) == [
+        ("Article.body", "read", True),
+        ("Author.articles", "loaded_only", False),
+        ("Author.articles", "read", True),
+    ]
 
 
 @pytest.mark.parametrize("reads", [True, False])

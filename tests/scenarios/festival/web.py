@@ -132,7 +132,7 @@ def fastapi_reads_only_the_line(session: Session) -> Any:
     return _get(session, list[InterviewOut], lambda own: own.scalars(light).all())
 
 
-@found(lazy_load="Order.lines")
+@found(lazy_load="Order.lines and OrderLine.product")
 def fastapi_two_levels_of_models(session: Session) -> Any:
     session.scalars(select(Product)).all()
     return _get(session, list[OrderOut], lambda own: own.scalars(select(Order)).all())

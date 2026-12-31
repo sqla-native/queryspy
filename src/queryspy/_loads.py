@@ -111,9 +111,9 @@ class Use:
 def uses(loads: Iterable[Load]) -> list[Use]:
     """One verdict per thing loaded and place, for those there is one for.
 
-    A place that runs twice is used when either run was. Under a relationship
-    that nothing read, what it brought cannot have been read either, so only
-    the topmost is worth a word.
+    A place that runs twice is used when either run was. What an unread relationship
+    brought is unread too, and only the topmost is worth a word. Another place may load the
+    same and read it, which is a verdict that the rest of the suite has to know.
     """
     places: dict[tuple[str, str, str | None, str | None], list[Load]] = defaultdict(list)
     for load in loads:
@@ -135,7 +135,8 @@ def uses(loads: Iterable[Load]) -> list[Use]:
             count=sum(load.size for load in group),
         )
         for (kind, label, _, _), group in places.items()
-        if any(load.used or load.tells for load in group) and unread.isdisjoint(group[0].within)
+        if any(load.used for load in group)
+        or (any(load.tells for load in group) and unread.isdisjoint(group[0].within))
     ]
 
 

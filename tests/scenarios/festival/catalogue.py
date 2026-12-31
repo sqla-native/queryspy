@@ -24,7 +24,8 @@ SQLALCHEMY = tuple(int(part) for part in re.findall(r"\d+", sqlalchemy.__version
 class Scenario:
     work: Work
     expected: dict[str, str]
-    """The label of each finding, or a part of it, by kind. Empty for correct code."""
+    """The label of each finding, or a part of it, by kind, with " and " between two of
+    one kind. Empty for correct code."""
     gap: str | None = None
     """Why queryspy does not live up to it yet."""
     since: tuple[int, ...] = ()

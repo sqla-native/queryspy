@@ -89,9 +89,10 @@ BEFORE_A_SIGN = (
     r"|WHEN|THEN|ELSE|LIMIT|OFFSET|BY|RETURNING))\s+)"
 )
 # One token at a time: a quoted identifier (kept as it is), a string literal, or
-# a number that is not part of a name or a bind parameter (``t1``, ``:id_1``).
+# a number that is not part of a name or a bind parameter (``t1``, ``:id_1``). The
+# brackets of ``ARRAY[1, 2]`` are no quotes.
 _LITERAL = re.compile(
-    r"""("(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\])"""  # quoted identifier: keep
+    r"""("(?:[^"]|"")*"|`[^`]*`|(?<!(?i:ARRAY))\[[^\]]*\])"""  # quoted identifier: keep
     r"|'(?:[^']|'')*'"  # string literal
     rf"|(?:({BEFORE_A_SIGN})-|(?<![\w:$@.]))"  # a sign, or the start of a value
     r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?![\w.])"  # number
@@ -225,6 +226,7 @@ class _Repeats:
     ) -> list[Finding]:
         findings: list[Finding] = []
         for label, steps in self._group(kind, key).items():
+            self._claim_what_is_let_go(steps.values())
             groups = [
                 indices
                 for step, indices in steps.items()
@@ -251,6 +253,13 @@ class _Repeats:
                     if kind in block.kinds
                 )
         return findings
+
+    def _claim_what_is_let_go(self, groups: Iterable[list[int]]) -> None:
+        """What repeats, and less often than the threshold. A less precise kind would put it
+        together with something else, and a higher threshold would report more."""
+        for indices in groups:
+            if DEFAULT_THRESHOLD <= len(indices) < self.threshold:
+                self.claimed.update(indices)
 
     def _not_excused(
         self,
