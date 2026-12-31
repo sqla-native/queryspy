@@ -15,6 +15,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **What comes before an `async for` in a loop is in that loop.** When a test called such a
   function in a loop of its own, the N+1 was taken for the loop of the test and not reported. A
   baseline can gain entries from this.
+- **`unused_eager_load` and `unused_column` go by place.** What one function loaded below a
+  relationship that it read was not reported when another function loaded that relationship and
+  did not read it.
 
 ## [0.16.0] - 2026-12-31
 

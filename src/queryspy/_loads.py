@@ -112,8 +112,9 @@ def uses(loads: Iterable[Load]) -> list[Use]:
     """One verdict per thing loaded and place, for those there is one for.
 
     A place that runs twice is used when either run was. What an unread relationship
-    brought is unread too, and only the topmost is worth a word. Another place may load the
-    same and read it, which is a verdict that the rest of the suite has to know.
+    brought is unread too, and only the topmost is worth a word. That goes for one place:
+    another may load the same and read it, which the rest of the suite has to know, or load
+    it for nothing, which says nothing about what this one read.
     """
     places: dict[tuple[str, str, str | None, str | None], list[Load]] = defaultdict(list)
     for load in loads:
@@ -121,8 +122,8 @@ def uses(loads: Iterable[Load]) -> list[Use]:
         file, function = (None, None) if frame is None else (frame.filename, frame.function)
         places[load.kind, load.label, file, function].append(load)
     unread = {
-        label
-        for (kind, label, _, _), group in places.items()
+        (label, file, function)
+        for (kind, label, file, function), group in places.items()
         if kind == UNUSED_EAGER_LOAD and not any(load.used for load in group)
     }
     return [
@@ -134,9 +135,12 @@ def uses(loads: Iterable[Load]) -> list[Use]:
             used=any(load.used for load in group),
             count=sum(load.size for load in group),
         )
-        for (kind, label, _, _), group in places.items()
+        for (kind, label, file, function), group in places.items()
         if any(load.used for load in group)
-        or (any(load.tells for load in group) and unread.isdisjoint(group[0].within))
+        or any(
+            load.tells and unread.isdisjoint((outer, file, function) for outer in load.within)
+            for load in group
+        )
     ]
 
 

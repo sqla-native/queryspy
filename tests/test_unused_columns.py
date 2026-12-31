@@ -304,6 +304,19 @@ def test_a_column_that_was_read_somewhere_below_an_unread_relationship(engine: E
     ]
 
 
+def test_a_column_below_what_only_another_place_leaves_unread(engine: Engine) -> None:
+    def names(session: Session) -> list[str]:
+        authors = session.scalars(select(Author).options(selectinload(Author.articles)))
+        return [author.name for author in authors]
+
+    with record(kinds="unused_column,unused_eager_load") as spy, Session(engine) as session:
+        names(session)
+        session.expunge_all()
+        _through_selectinload(session)
+    unused = [f.label for f in spy.findings() if f.kind.startswith("unused")]
+    assert sorted(unused) == ["Article.body", "Author.articles"]
+
+
 @pytest.mark.parametrize("reads", [True, False])
 def test_below_a_subquery(engine: Engine, reads: bool) -> None:
     def work(session: Session) -> None:
