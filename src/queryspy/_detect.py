@@ -92,7 +92,7 @@ BEFORE_A_SIGN = (
 # a number that is not part of a name or a bind parameter (``t1``, ``:id_1``). The
 # brackets of ``ARRAY[1, 2]`` are no quotes.
 _LITERAL = re.compile(
-    r"""("(?:[^"]|"")*"|`[^`]*`|(?<!(?i:ARRAY))\[[^\]]*\])"""  # quoted identifier: keep
+    r"""("(?:[^"]|"")*"|`[^`]*`|(?<!\b(?i:ARRAY))\[[^\]]*\])"""  # quoted identifier: keep
     r"|'(?:[^']|'')*'"  # string literal
     rf"|(?:({BEFORE_A_SIGN})-|(?<![\w:$@.]))"  # a sign, or the start of a value
     r"\d+(?:\.\d+)?(?:[eE][-+]?\d+)?(?![\w.])"  # number

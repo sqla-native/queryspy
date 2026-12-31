@@ -23,7 +23,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Values in `ARRAY[1, 2]` are values.** A loop that writes them into its SQL is one
   `repeated_statement`. A query snapshot with such an array needs an update.
 - **The next few rows after each of several `(a, b)` positions are reported** when their numbers
-  show that they overlap, as they are for a single column. They passed for pages.
+  show that they overlap, or go back and forth. They passed for pages.
+- **Pages by `(a, b)` that all end at the same `b`** are pages, as when each customer has as many
+  lines as a page. They were reported as a `repeated_statement`.
 
 A baseline can gain entries from these.
 
