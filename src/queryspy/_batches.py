@@ -54,6 +54,9 @@ class _Values:
     offset: Any = None
     plain: list[Any] = field(default_factory=list)
     bounds: list[Any] = field(default_factory=list)
+    ways: list[int] = field(default_factory=list)
+    """Which way pages go by each of the bounds: up (1) after ``id > 5``, down (-1) after
+    ``id < 5``. 0 where that is not clear."""
     lists: list[Any] = field(default_factory=list)
     range: _Range | None = None
     after_a_row: bool = False
@@ -106,6 +109,21 @@ def _sides(node: Any) -> list[tuple[int, Any, bool]]:
     return [(-1 if above else 1, node.right, operator in (operators.gt, operators.le))]
 
 
+def _ways(statement: ClauseElement) -> dict[int, int]:
+    """Which way pages go by the value a range starts at, by the ``id`` of the value."""
+    nodes: list[Any] = list(visitors.iterate(statement))
+    if any(getattr(node, "operator", None) is operators.inv for node in nodes):
+        # ``NOT (a <= 5 AND ...)`` turns what is inside it around.
+        return {}
+    ways: dict[int, int] = {}
+    for node in nodes:
+        sides = _sides(node)
+        ways.update((id(clause), -side) for side, clause, _ in sides)
+        if len(sides) == 1:
+            ways[id(node.left)] = sides[0][0]
+    return ways
+
+
 def _ends(statement: ClauseElement, given: Mapping[str, Any]) -> Iterator[tuple[Any, int, Any]]:
     """Each end of a range that a query asks for: the column, on which side of its
     rows the end is, and the value, with the upper one just past the last row."""
@@ -135,6 +153,7 @@ _TEXT_ROLES = re.compile(
     rf"|(?:<=|>=|<(?!>)|(?<!<)>)\s*(?P<bounds>{_VALUE})",
     re.IGNORECASE,
 )
+_NOT = re.compile(r"\bNOT\b", re.IGNORECASE)
 _LISTS = (list, tuple, set, frozenset)
 _NAMES_OF_ROLES = {"skipped": "offset", "page": "limit"}
 
@@ -152,6 +171,14 @@ def _given_to(statement: TextClause | str, given: Mapping[str, Any]) -> dict[str
         return {}
     binds = [node for node in visitors.iterate(statement) if isinstance(node, BindParameter)]
     return {bind.key: _value(bind, given) for bind in binds}
+
+
+def _ways_of_text(sql: str) -> list[int]:
+    """``_ways``, for each of the bounds in the text."""
+    signs = [match[0][0] for match in _TEXT_ROLES.finditer(sql) if match["bounds"]]
+    if _NOT.search(sql):
+        return [0] * len(signs)
+    return [1 if sign == ">" else -1 for sign in signs]
 
 
 def _read_text(statement: TextClause | str, given: Mapping[str, Any]) -> _Values | None:
@@ -178,6 +205,7 @@ def _read_text(statement: TextClause | str, given: Mapping[str, Any]) -> _Values
         offset=next(iter(roles["offset"]), None),
         plain=[_TEXT_ROLES.sub("", sql), *(v for v in others if not isinstance(v, _LISTS))],
         bounds=roles["bounds"],
+        ways=_ways_of_text(sql),
         lists=[value for value in others if isinstance(value, _LISTS)],
     )
 
@@ -192,18 +220,22 @@ def _read(statement: Any, parameters: Any) -> _Values | None:
     roles = _roles(statement)
     single: dict[str, Any] = {}
     many: dict[str, list[Any]] = {"plain": [], "bounds": [], "lists": []}
+    known = _ways(statement)
+    ways: list[int] = []
     for node in visitors.iterate(statement):
         bind = _bind_of(node)
         if bind is None:
             continue
         role = roles.get(id(bind), "plain")
+        if role == "bounds":
+            ways.append(known.get(id(bind), 0))
         if role in many:
             many[role].append(_value(bind, given))
         else:
             single[role] = _value(bind, given)
     ends = list(_ends(statement, given))
     after_a_row = len(many["bounds"]) > len(ends)
-    return _Values(**single, **many, range=_range_of(ends), after_a_row=after_a_row)
+    return _Values(**single, **many, ways=ways, range=_range_of(ends), after_a_row=after_a_row)
 
 
 def _all_equal(values: Iterable[Any]) -> bool:
@@ -224,7 +256,16 @@ def _full_pages(cursor: Sequence[Any], size: int) -> bool:
     return all(abs(b - a) >= size for a, b in list(pairwise(cursor))[:-1])
 
 
-def _is_walk(runs: list[_Values], is_per_item: Callable[[], bool]) -> bool:
+def _is_against(cursor: Sequence[Any], way: int) -> bool:
+    """Whether a cursor moves back over what its own comparison has just asked for, as
+    in ``id <= 5`` and then ``id <= 6``. The next page is never there."""
+    first, last = cursor[cursor[0] is None], cursor[-1]
+    return bool(last < first if way > 0 else way < 0 and last > first)
+
+
+def _is_walk(
+    runs: list[_Values], is_per_item: Callable[[], bool], goes_over_items: Callable[[], bool]
+) -> bool:
     """Paging, by ``OFFSET`` or by a key that every page starts after."""
     size = runs[0].limit
     if not isinstance(size, int) or size < 2 or not _all_equal(run.limit for run in runs):
@@ -234,22 +275,36 @@ def _is_walk(runs: list[_Values], is_per_item: Callable[[], bool]) -> bool:
     if not _all_equal(run.offset for run in runs):
         cursor = [run.offset for run in runs]
         return _all_equal(run.bounds for run in runs) and _is_cursor(cursor, size)
-    moving = [bound for bound in zip(*(run.bounds for run in runs), strict=True)]
-    moving = [bound for bound in moving if not _all_equal(bound)]
+    bounds = zip(runs[0].ways, zip(*(run.bounds for run in runs), strict=True), strict=True)
+    moving = [(way, bound) for way, bound in bounds if not _all_equal(bound)]
     if len(moving) == 1:
-        found = _is_cursor(moving[0], size)
-        counts = all(isinstance(value, int) for value in moving[0])
-    else:
-        # Two limits that move without being one position ask for the first few of
-        # each month, say.
-        found, counts = bool(moving) and runs[0].after_a_row and _moves_on(moving), False
+        return _is_walk_by_key(*moving[0], size, is_per_item, goes_over_items)
+    # Two limits that move without being one position ask for the first few of
+    # each month, say.
+    found = bool(moving) and runs[0].after_a_row and _moves_on([bound for _, bound in moving])
+    return found and (size >= _SMALLEST_CHUNK or not is_per_item())
+
+
+def _is_walk_by_key(
+    way: int,
+    cursor: Sequence[Any],
+    size: int,
+    is_per_item: Callable[[], bool],
+    goes_over_items: Callable[[], bool],
+) -> bool:
+    if not _is_cursor(cursor, size):
+        return False
     # The few names after each name of a sorted list move on like pages do. Only a number
-    # shows that they overlap.
-    if counts and not _full_pages([*moving[0], moving[0][-1]], size):
-        # The last step is shorter than a page. It may follow the last page, or be a loop
-        # over a few items: two of them have no other step.
-        counts = False
-    return found and (counts or size >= _SMALLEST_CHUNK or not is_per_item())
+    # shows that they do not overlap. The last step may be shorter than a page. It may
+    # follow the last page, or be a loop over a few items: two have no other step.
+    counts = all(isinstance(value, int) for value in cursor)
+    if _is_against(cursor, way) and goes_over_items():
+        # Pages from the last to the first, with starts worked out in advance: each is one
+        # page from the next. Moments in whole seconds are any number of them apart.
+        return counts and all(abs(b - a) == size for a, b in pairwise(cursor))
+    if counts and _full_pages([*cursor, cursor[-1]], size):
+        return True
+    return size >= _SMALLEST_CHUNK or not is_per_item()
 
 
 def _moves_on(moving: Sequence[Sequence[Any]]) -> bool:
@@ -332,13 +387,15 @@ def batched_as(
     runs: Iterable[tuple[Any, Any]],
     is_split: Callable[[], bool],
     is_per_item: Callable[[], bool],
+    goes_over_items: Callable[[], bool],
 ) -> Excuse | None:
     """Whether these runs of one statement, each given as the statement and the
     parameters it was executed with, page through a result or split one list, and which.
 
     ``is_split`` tells whether the code around them splits a list, which decides about
     pieces that are too short to be sure of. ``is_per_item`` tells whether it asks from
-    each item of a list, which is no way to go through pages."""
+    each item of a list, which is no way to go through pages. ``goes_over_items`` tells
+    whether there is a list of items at all, for a cursor that goes the wrong way."""
     runs = list(runs)
     try:
         if _may_be_pages(runs[0][0]):
@@ -346,7 +403,7 @@ def batched_as(
         known = _same_but_for_the_cursor(runs)
         if not known:
             return None
-        if _is_walk(known, is_per_item):
+        if _is_walk(known, is_per_item, goes_over_items):
             return Excuse.PAGES
         if _is_chunked(known, is_split):
             return Excuse.CHUNKS
