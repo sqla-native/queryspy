@@ -42,6 +42,26 @@ it moves to the table above.
 | `another_statement_each_time` | missed | the text differs by more than its values |
 | `one_count_for_each_table` | missed | the text differs by more than its values |
 
+## What is proved
+
+A scenario is one example. Some rules have to be right for every number of pages, items and tasks,
+so they are modelled in [Lean 4](https://github.com/sqla-native/queryspy-proofs), where a machine checks the proofs. Among them:
+
+- for keys that are whole numbers, paging by `OFFSET` or by a key, a list cut into pieces without a key twice, and ranges of a
+  primary key are never reported, unless the source shows a query for each item of a list
+- a loop by a key that is reported stays reported however much longer it runs
+- a higher threshold never adds a finding
+- after a baseline is updated, the same run finds nothing new, and a new loop still does
+- a place that runs again is known to be in a loop, and an `except` that goes on to later code is
+  not taken for one
+
+The proofs are about a model of the code, and the model is compared with the code on random cases.
+They cover a few of the functions of queryspy and not the whole of it: how it hooks into SQLAlchemy
+and reads the source of a loop is not covered. The
+[repository](https://github.com/sqla-native/queryspy-proofs) says what else is not, what the rules are proved to get wrong, and which errors
+the proofs found. Its tags have the numbers of the versions they are about, and a version without
+one was not checked.
+
 ## What the numbers do not say
 
 The scenarios were written by the people who write queryspy, and a scenario that turned up a
