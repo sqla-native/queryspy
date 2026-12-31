@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.pool import StaticPool
 
 from queryspy import record
-from queryspy._batches import batched_as, is_one_question
+from queryspy._batches import batched_as, is_one_question, key_of_the_items
 from queryspy._excuses import Excuse
 
 from .conftest import Address, Base, User
@@ -508,3 +508,14 @@ def test_values_that_cannot_be_compared_are_not_one_question() -> None:
     statement = text("SELECT id FROM user WHERE id = :id")
     assert not is_one_question([(statement, {"id": _Undecided()}), (statement, {"id": 1})])
     assert not is_one_question([("SELECT ?", None)] * 2)
+
+
+def test_the_column_that_says_whose_rows_a_run_wants() -> None:
+    lookup = text("SELECT id FROM user WHERE name = 'x' AND id = :id")
+    runs = [(lookup, {"id": n}) for n in (1, 2, 2)]
+    assert key_of_the_items(runs) == "id"
+    assert key_of_the_items(runs[1:]) is None
+    assert key_of_the_items([]) is None
+    # One of them compares something more, or a value that cannot be compared.
+    assert key_of_the_items([*runs, (text("SELECT id FROM user WHERE id = 1"), None)]) is None
+    assert key_of_the_items([(lookup, {"id": _Undecided()}), (lookup, {"id": 1})]) is None

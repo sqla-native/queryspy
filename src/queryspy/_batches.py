@@ -30,7 +30,7 @@ from ._excuses import Excuse
 from ._internals import is_known, limit_of, offset_of
 from ._sql import cut_rows, render
 
-__all__ = ["batched_as", "is_one_question", "writes_many_rows"]
+__all__ = ["batched_as", "is_one_question", "key_of_the_items", "writes_many_rows"]
 
 _RANGES = frozenset({operators.gt, operators.ge, operators.lt, operators.le})
 
@@ -497,6 +497,40 @@ def is_one_question(runs: Iterable[tuple[Any, Any]]) -> bool:
         return known[0] is not None and _all_equal(known)
     except Exception:
         return False
+
+
+_COMPARED = re.compile(rf"(?<![\w.\"`])((?:[\w\"`]+\.)*[\w\"`]+)\s*=\s*({_VALUE})(?![\w.])")
+
+
+def _compared(statement: Any, parameters: Any) -> list[tuple[str, Any]]:
+    """Each column that a run compares with a value, and the value."""
+    given = _named(parameters)
+    if isinstance(statement, TextClause | str):
+        values = _given_to(statement, given)
+        return [
+            (column, values[value[1:]] if value[0] == ":" else value)
+            for column, value in _COMPARED.findall(render(statement))
+        ]
+    nodes: list[Any] = list(visitors.iterate(statement))
+    return [
+        (str(node.left), _value(node.right, given))
+        for node in nodes
+        if getattr(node, "operator", None) is operators.eq
+        and isinstance(node.left, Column)
+        and _bind_of(node.right) is not None
+    ]
+
+
+def key_of_the_items(runs: Iterable[tuple[Any, Any]]) -> str | None:
+    """The column that says whose rows each run wants, if there is one: the only one that
+    was compared with another value in some of them."""
+    try:
+        places = zip(*(_compared(*run) for run in runs), strict=True)
+        changing = {place[0][0] for place in places if not _all_equal(place)}
+    except Exception:
+        # As in ``batched_as``: comparing the application's own types can raise.
+        return None
+    return changing.pop() if len(changing) == 1 else None
 
 
 # --------------------------------------------------------------- several rows per write

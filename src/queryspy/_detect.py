@@ -38,7 +38,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from ._batches import batched_as, is_one_question
+from ._batches import batched_as, is_one_question, key_of_the_items
 from ._excuses import Excuse, Excused
 from ._kinds import CALL_IN_TRANSACTION, CARTESIAN_LOAD, KINDS, WRITE_LOOP
 from ._loads import Use, uses
@@ -162,6 +162,9 @@ class Finding:
     same_values: bool = False
     """Whether a repeated statement was given the same values every time, so that one run
     would do."""
+    key: str | None = None
+    """The column that a repeated statement compared with another value in each run, as the
+    SQL names it."""
 
 
 def _runs(group: list[QueryRecord]) -> list[tuple[Any, Any]]:
@@ -170,6 +173,7 @@ def _runs(group: list[QueryRecord]) -> list[tuple[Any, Any]]:
 
 def _build(kind: str, label: str, group: list[QueryRecord]) -> Finding:
     first = group[0]
+    runs = _runs(group) if kind == "repeated_statement" else []
     return Finding(
         kind=kind,
         label=label,
@@ -179,7 +183,8 @@ def _build(kind: str, label: str, group: list[QueryRecord]) -> Finding:
         entity=first.entity,
         uselist=first.uselist,
         loop=_loop(first),
-        same_values=kind == "repeated_statement" and is_one_question(_runs(group)),
+        same_values=bool(runs) and is_one_question(runs),
+        key=key_of_the_items(runs),
     )
 
 

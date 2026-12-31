@@ -756,6 +756,7 @@ def _encode(finding: Finding) -> dict[str, Any]:
         "uselist": finding.uselist,
         "origin": finding.origin,
         "same_values": finding.same_values,
+        "key": finding.key,
     }
 
 
@@ -779,6 +780,7 @@ def _decode(item: dict[str, Any]) -> Finding:
         uselist=item["uselist"],
         origin=item["origin"],
         same_values=item["same_values"],
+        key=item["key"],
     )
 
 

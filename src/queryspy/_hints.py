@@ -26,12 +26,14 @@ def _relationship_hint(finding: Finding) -> str:
 
 # The key of the row, which a refresh reads again and a deferred column does not.
 _WHERE_THE_KEY = re.compile(r" WHERE (?P<key>[\w.\"`]+) = [^ ]+$")
+_OTHER_NAME = re.compile(r" AS [\w\"`]+")
 _ONLY_IN_ITS_OWN_TABLE = re.compile(r" WHERE [^ ]+ = [\w.\"`]+$")
 
 
 def _column_hint(finding: Finding) -> str:
     entity = finding.entity or "the model"
-    columns, _, _ = finding.sql.partition(" FROM ")
+    # SQLAlchemy 2.0 gives some of them another name, and 2.1 does not.
+    columns = _OTHER_NAME.sub("", finding.sql.partition(" FROM ")[0])
     where = _WHERE_THE_KEY.search(finding.sql)
     if where is not None and columns == f"SELECT {where['key']}":
         return (
@@ -49,30 +51,21 @@ def _column_hint(finding: Finding) -> str:
             f"{entity} has columns in a table of its own: load them with the query, "
             f".options(selectin_polymorphic(<the base class>, [{entity}]))"
         )
-    # A deferred column and an attribute refreshed after commit can look the same
-    # at the event level, so name both causes rather than guess.
+    # These look the same at the event level, so name every cause rather than guess.
     return (
         f"if {entity} defers this column, load it with .options(undefer(...)); "
         f"if these are refreshes after a commit, use "
-        f"sessionmaker(expire_on_commit=False)"
+        f"sessionmaker(expire_on_commit=False); if the database fills it in on each write, set "
+        f"eager_defaults=True in __mapper_args__"
     )
 
 
-# The column that says whose rows a query wants: the only one compared with a value it is
-# given, or else with one that is written into it.
-_COLUMN = r"(?<![\w.\"`])((?:[\w\"`]+\.)*[\w\"`]+) = "
-_EQUALS_GIVEN = re.compile(_COLUMN + r"(?::\w+|\?|%s)")
-_EQUALS_WRITTEN = re.compile(_COLUMN + r"(?:\d+|'[^']*')(?![\w.])")
 _NO_QUOTES = str.maketrans("", "", '"`')
-_AGGREGATE = re.compile(r"SELECT (count|sum|min|max|avg)\((?!.* GROUP BY )", re.IGNORECASE)
+_AGGREGATE = re.compile(
+    r"SELECT (?:\w+\()*(count|sum|min|max|avg)\((?!.* GROUP BY )", re.IGNORECASE
+)
 _EXISTS = re.compile(r"SELECT \(?EXISTS\b", re.IGNORECASE)
 _FIRST_FEW = re.compile(r" ORDER BY .* (?:LIMIT|FETCH FIRST)\b", re.IGNORECASE)
-
-
-def _column_of_the_item(sql: str) -> str | None:
-    _, _, conditions = sql.partition(" WHERE ")
-    columns = _EQUALS_GIVEN.findall(conditions) or _EQUALS_WRITTEN.findall(conditions)
-    return columns[0].translate(_NO_QUOTES) if len(set(columns)) == 1 else None
 
 
 def _repeated_hint(finding: Finding) -> str:
@@ -81,7 +74,7 @@ def _repeated_hint(finding: Finding) -> str:
             "it had the same values every time: run it once, before the loop, and hand the "
             "answer on"
         )
-    column = _column_of_the_item(finding.sql)
+    column = finding.key and finding.key.translate(_NO_QUOTES)
     if aggregate := _AGGREGATE.match(finding.sql):
         function = f"func.{aggregate[1].lower()}(...)"
         if column is None:

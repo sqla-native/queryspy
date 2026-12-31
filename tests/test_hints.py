@@ -54,6 +54,44 @@ ADVICE: dict[str, tuple[Work, str]] = {
         "fetch the rows in one statement - e.g. select(...).where(user_id.in_(ids)) - "
         "instead of one query per item",
     ),
+    "by one of two columns": (
+        lambda session: [
+            session.scalars(
+                select(User).where(User.name != "x", User.bio == "", User.id == n)
+            ).all()
+            for n in IDS
+        ],
+        "fetch User in one statement - e.g. select(...).where(user.id.in_(ids)) - "
+        "instead of one query per item",
+    ),
+    "by one of two columns, in text": (
+        lambda session: [
+            session.execute(
+                text(f"SELECT id FROM address WHERE email = '{n}' AND user_id = :n"), {"n": 1}
+            ).all()
+            for n in IDS
+        ],
+        "fetch the rows in one statement - e.g. select(...).where(email.in_(ids)) - "
+        "instead of one query per item",
+    ),
+    "by a column of the table that is joined": (
+        lambda session: [
+            session.scalars(select(Address.id).join(User).where(User.name == f"u{n}")).all()
+            for n in IDS
+        ],
+        "fetch Address in one statement - e.g. select(...).where(user.name.in_(ids)) - "
+        "instead of one query per item",
+    ),
+    "a sum that is never empty": (
+        lambda session: [
+            session.scalar(
+                select(func.coalesce(func.sum(Address.id), 0)).where(Address.user_id == n)
+            )
+            for n in IDS
+        ],
+        "ask for all of them in one query: select(address.user_id, func.sum(...))"
+        ".where(address.user_id.in_(ids)).group_by(address.user_id)",
+    ),
     "by two columns": (
         lambda session: [
             session.scalars(select(User).where(User.id == n, User.name == f"u{n}")).all()
@@ -132,7 +170,8 @@ ADVICE: dict[str, tuple[Work, str]] = {
     "a deferred column": (
         lambda session: [user.bio for user in session.scalars(select(User)).all()],
         "if User defers this column, load it with .options(undefer(...)); if these are refreshes "
-        "after a commit, use sessionmaker(expire_on_commit=False)",
+        "after a commit, use sessionmaker(expire_on_commit=False); if the database fills it in on "
+        "each write, set eager_defaults=True in __mapper_args__",
     ),
     "an upsert": (
         lambda session: [

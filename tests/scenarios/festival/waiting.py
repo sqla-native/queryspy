@@ -344,9 +344,7 @@ def waited_until_it_was_sent(session: Session) -> int:
             return asked
         asked += 1
         if asked == 3:
-            order = session.get_one(Order, 1)
-            order.state = "sent"
-            session.flush()
+            session.execute(update(Order).where(Order.id == 1).values(state="sent"))
 
 
 @silent
