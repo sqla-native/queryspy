@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-31
+
 ### Fixed
 
 - **`ignore()` blocks of tasks that overlap.** When two tasks of a test each had a block open and
@@ -750,6 +752,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.16.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.16.0
 [0.15.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.15.0
 [0.14.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.14.0
 [0.13.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.13.1
