@@ -156,6 +156,11 @@ The same goes for two numbers less than a page apart, such as the last message t
 readers has seen. A `for` loop over page starts worked out in advance is reported as well when
 its last step is shorter than a page. Leave that last start out, or page with a `while` loop.
 
+Several tasks or threads that share out the pages or ranges of one table each see only some of
+them, so there are gaps between those of one task. Ranges of a key are reported then, and so can
+pages be that are read from the last to the first. Put an
+[`ignore("repeated_statement")`](pytest.md#ignoring-a-block) around such a loop.
+
 ### Waiting for an answer
 
 Asking the same question again is a repeat when each item of a list asks it, and none when the

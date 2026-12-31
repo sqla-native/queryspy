@@ -10,8 +10,12 @@ to the end of the function, past the lines that follow the loop, so a range from
 the first instruction of a loop to the last would cover those too. What is in a
 loop is what can reach the jump back to its start.
 
-Exceptions are not followed. A place that comes back to the start only when it
-raises is a retry, not a loop over items.
+A jump back is not always a loop: Python 3.12 also jumps back from an ``except`` to
+the lines after the ``try``. It is one when the function cannot get to the jump
+without passing what it goes back to.
+
+Exceptions are not followed inside a loop. A place that comes back to the start only
+when it raises is a retry, not a loop over items.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from __future__ import annotations
 import dis
 from collections import defaultdict
 from functools import lru_cache
-from itertools import pairwise
+from itertools import chain, pairwise
 from types import CodeType
 
 __all__ = ["is_in_loop"]
@@ -34,7 +38,7 @@ _CONDITIONAL = ("JUMP_IF_",)
 def _falls_through(name: str) -> bool:
     if name.startswith("JUMP_"):
         return name.startswith(_CONDITIONAL)
-    return not name.startswith(_LEAVES)
+    return name == "RETURN_GENERATOR" or not name.startswith(_LEAVES)
 
 
 def _is_waiting(name: str) -> bool:
@@ -54,15 +58,32 @@ def _way_back(instructions: list[dis.Instruction]) -> dict[int, list[int]]:
     return before
 
 
-def _between(start: int, end: int, before: dict[int, list[int]]) -> set[int]:
-    """What can run after ``start`` and still reach ``end``."""
-    inside, waiting = {start}, [end]
+def _raised_from(code: CodeType, instructions: list[dis.Instruction]) -> dict[int, list[int]]:
+    """For the start of every ``except``, the offsets that can raise into it.
+
+    ``dis`` does not document where it keeps these. Without them no ``except`` can be
+    reached, so a jump back from one is no loop."""
+    raised: dict[int, list[int]] = defaultdict(list)
+    for entry in getattr(dis.Bytecode(code), "exception_entries", ()):
+        raised[entry.target].extend(
+            instruction.offset
+            for instruction in instructions
+            if entry.start <= instruction.offset < entry.end
+        )
+    return raised
+
+
+def _leading_to(end: int, start: int, *ways: dict[int, list[int]]) -> set[int]:
+    """What can run before ``end``, back to ``start`` and no further."""
+    found: set[int] = set()
+    waiting = [end]
     while waiting:
         offset = waiting.pop()
-        if offset not in inside:
-            inside.add(offset)
-            waiting.extend(before[offset])
-    return inside
+        if offset not in found:
+            found.add(offset)
+            if offset != start:
+                waiting.extend(chain.from_iterable(way.get(offset, ()) for way in ways))
+    return found
 
 
 def _jumps_back(instruction: dis.Instruction) -> bool:
@@ -78,9 +99,18 @@ def _repeated(code: CodeType) -> frozenset[int]:
     """Every offset of ``code`` that is inside a loop."""
     instructions = list(dis.get_instructions(code))
     before = _way_back(instructions)
+    raised = _raised_from(code, instructions)
+    for instruction in instructions:
+        # An ``async for`` ends by an exception, and what follows it runs next all the same.
+        if instruction.opname == "END_ASYNC_FOR":
+            before[instruction.offset].extend(raised[instruction.offset])
+    first = instructions[0].offset
     found: set[int] = set()
     for instruction in filter(_jumps_back, instructions):
-        found |= _between(instruction.argval, instruction.offset, before)
+        start, end = instruction.argval, instruction.offset
+        passed = _leading_to(end, start, before, raised)
+        if start in passed and first not in passed:
+            found |= {start} | _leading_to(end, start, before)
     # A frame that is making a call can point past the instruction, at the room
     # the interpreter keeps after it, so an instruction reaches up to the next.
     ends = [following.offset for following in instructions[1:]]

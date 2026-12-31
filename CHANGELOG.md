@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A query in an `except` is not in a loop for being there.** Python 3.12 jumps back from an
+  `except` to the lines after the `try`, and that passed for a loop of the application. So a test
+  that called a function in a loop got a `repeated_statement` for a query on a cache miss. Later
+  versions of Python do the same when there is a `with` inside the `except`.
+- **What comes before an `async for` in a loop is in that loop.** When a test called such a
+  function in a loop of its own, the N+1 was taken for the loop of the test and not reported. A
+  baseline can gain entries from this.
+
 ## [0.16.0] - 2026-12-31
 
 ### Fixed
