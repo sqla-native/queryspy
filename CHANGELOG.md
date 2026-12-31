@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-30
+
 ### Changed
 
 - **A negative number written into the SQL is a value like any other.** A loop that sends
@@ -16,6 +18,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reported as a `repeated_statement`. It is a `write_loop` now, for `INSERT`, `UPDATE`, `DELETE`,
   `MERGE` and `REPLACE`, so like every other write it is reported only when write loops are asked
   for. A `WITH ... INSERT` that adds the same row each time is one too.
+- **The next few rows after each of two numbers are reported.** A loop over two readers that
+  asks for ten messages after the last one each has read was taken for two pages. Where the
+  source shows a loop over items, and the numbers are less than a page apart, it is a
+  `repeated_statement` now. A baseline can gain entries from this.
 
 ### Fixed
 
@@ -23,6 +29,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   FastAPI or Starlette were reported as a repeat.** anyio 4.17 also keeps its threads from one
   test to the next. Their queries now belong to the test whose event loop they work for, where
   they could be left out of its findings and its budget before.
+- A long list cut into chunks is no longer reported when a key is in it twice, and neither is a
+  table read by ranges of its key from the last to the first.
 - One list loaded in chunks is no longer reported when the statement names the list twice, as in
   `or_(T.a.in_(chunk), T.b.in_(chunk))`.
 
@@ -702,6 +710,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.14.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.14.0
 [0.13.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.13.1
 [0.13.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.13.0
 [0.12.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.12.1

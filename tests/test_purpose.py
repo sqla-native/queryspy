@@ -119,6 +119,11 @@ ASKING_AGAIN = {
 }
 
 SPLITTING = {
+    "a long list with a key twice": """
+        keys = [*range(1, 100), 1]
+        for start in range(0, len(keys), 50):
+            session.scalars(SOME(keys[start : start + 50])).all()
+    """,
     "a range with a step": """
         for start in range(0, 6, 2):
             session.scalars(SOME(KEYS[start : start + 2])).all()
@@ -153,6 +158,10 @@ SPLITTING = {
 }
 
 LISTS = {
+    "a long list for each item, with a key in both": """
+        for piece in [range(1, 51), range(50, 100)]:
+            session.scalars(SOME(piece)).all()
+    """,
     "a list for each item": """
         for piece in [[1, 2], [3, 4], [5, 6]]:
             session.scalars(SOME(piece)).all()
@@ -234,6 +243,16 @@ def work(session, this):
 """
 
 AFTER_EACH = {
+    "of two numbers": """
+        by_number = select(User.id).order_by(User.id).limit(10)
+        for read_up_to in (3, 5):
+            session.scalars(by_number.where(User.id > read_up_to)).all()
+    """,
+    "of two numbers, going down": """
+        by_number = select(User.id).order_by(User.id).limit(10)
+        for read_up_to in (5, 3):
+            session.scalars(by_number.where(User.id > read_up_to)).all()
+    """,
     "in a list": """
         [session.execute(AFTER.where(User.name > name)).all() for name in NAMES]
     """,
@@ -265,6 +284,17 @@ AFTER_EACH = {
 }
 
 PAGES = {
+    "by number, with a short one at the end": """
+        by_number = select(User.id).order_by(User.id).limit(4)
+        last = 0
+        while numbers := session.scalars(by_number.where(User.id > last)).all():
+            last = numbers[-1]
+    """,
+    "by number, two of them": """
+        by_number = select(User.id).order_by(User.id).limit(4)
+        for start in (0, 4):
+            session.scalars(by_number.where(User.id > start)).all()
+    """,
     "until none is left": """
         last = ""
         while names := session.scalars(AFTER.where(User.name > last)).all():

@@ -134,9 +134,10 @@ splitting a long list of ids. Neither is reported:
   each page starts after, moves in one direction by a page or more
 - **pages by several columns**: `(day, id) > (:day, :id)`, or the same written with `OR`
 - **chunks**: only one `IN` list changes, no value appears twice, and every list
-  has the same length except a shorter one. The full ones hold 50 values or more
+  has the same length except a shorter one. The full ones hold 50 values or more. A value
+  may appear twice where the loop says that it cuts a list, as described below
 - **ranges of a key**: `id >= 0 AND id < 1000`, then `id >= 1000 AND id < 2000`, each
-  starting where the last one ended
+  starting where the last one ended, or the same from the last key to the first
 
 Pages written as `text()` are known by the words in front of the values: `LIMIT 10
 OFFSET :start`, or `WHERE id > :last ... LIMIT 10`.
@@ -148,6 +149,10 @@ same as the two lines of each order, and are reported.
 Asking for "the ten names after this one" for every customer, sorted by name, moves on like
 pages do. It is reported where the loop compares with its own item, as in
 `Customer.name > customer.name`. Where a helper makes that comparison it is missed.
+
+The same goes for two numbers less than a page apart, such as the last message that each of two
+readers has seen. A `for` loop over page starts worked out in advance is reported as well when
+its last step is shorter than a page. Leave that last start out, or page with a `while` loop.
 
 ### Waiting for an answer
 

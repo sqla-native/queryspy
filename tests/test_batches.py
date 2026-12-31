@@ -124,6 +124,12 @@ DELIBERATE = {
         select(User.name).where(User.id.between(n, n + 39)) for n in (1, 41, 81)
     ],
     "ranges of keys, the last one cut short": [_between(1, 41), _between(41, 81), _between(81, 99)],
+    "ranges of keys, from the last to the first": [_between(n, n + 40) for n in (81, 41, 1)],
+    "ranges of keys, downwards, the last one cut short": [
+        _between(81, 121),
+        _between(41, 81),
+        _between(11, 41),
+    ],
     "ranges of two keys": [_between(n, n + 2) for n in (1, 3, 5)],
     "ranges with neither end in them": [
         select(User.name).where(User.id > n, User.id < n + 41) for n in (0, 40, 80)
@@ -181,6 +187,11 @@ LOOPS = {
         select(User.id).where(User.id > n, User.name < f"u{n}").limit(10) for n in (10, 20, 30)
     ],
     "ranges with a gap between them": [_between(n, n + 10) for n in (1, 21, 41)],
+    "ranges with a gap between them, downwards": [_between(n, n + 10) for n in (41, 21, 1)],
+    "ranges that go up and down": [_between(n, n + 10) for n in (11, 21, 11)],
+    "ranges of what is not the key, downwards": [
+        select(Address.id).where(Address.user_id >= n, Address.user_id < n + 9) for n in (19, 10, 1)
+    ],
     "ranges that overlap": [_between(n, n + 30) for n in (1, 21, 41)],
     "ranges of another size each time": [_between(1, 11), _between(11, 31), _between(31, 41)],
     "a last range that is longer": [_between(1, 11), _between(11, 21), _between(21, 90)],
