@@ -410,6 +410,43 @@ def _load_too(session: Session) -> list[Customer]:
     return list(session.scalars(select(Customer).options(selectinload(Customer.orders))))
 
 
+def test_what_another_place_leaves_unread_says_nothing_about_this_one(engine: Engine) -> None:
+    """The orders are read here, so the lines below them are the topmost thing unread."""
+
+    def order_ids(session: Session) -> list[int]:
+        chain = selectinload(Customer.orders).selectinload(Order.lines)
+        return [order.id for customer in _customers(session, chain) for order in customer.orders]
+
+    def work(session: Session) -> None:
+        order_ids(session)
+        session.expunge_all()
+        _load(session)
+
+    assert _labels(engine, work) == ["Customer.orders", "Order.lines"]
+
+
+@pytest.mark.parametrize("runs", [(0, 1), (1, 0)])
+def test_every_run_of_a_place_is_asked_what_was_above(
+    engine: Engine, runs: tuple[int, int]
+) -> None:
+    """Below unread orders the lines are no news. Loaded on their own they are, whichever
+    of the two came first."""
+    statements: list[Any] = [
+        select(Customer).options(selectinload(Customer.orders).selectinload(Order.lines)),
+        select(Order).options(selectinload(Order.lines)),
+    ]
+
+    def run(session: Session, statement: Any) -> None:
+        session.scalars(statement).all()
+        session.expunge_all()
+
+    def work(session: Session) -> None:
+        for number in runs:
+            run(session, statements[number])
+
+    assert _labels(engine, work) == ["Customer.orders", "Order.lines"]
+
+
 def test_a_place_is_used_when_any_of_its_runs_was(engine: Engine) -> None:
     def work(session: Session) -> None:
         _load(session)
