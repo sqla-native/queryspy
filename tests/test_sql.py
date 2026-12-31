@@ -107,3 +107,10 @@ def test_a_very_long_statement_is_read_in_no_time() -> None:
         _sql.cut_rows(f"INSERT INTO t VALUES {rows}")
         _sql.same_lists(f"SELECT a FROM t WHERE (b, c) IN ({rows}")
     assert time.perf_counter() - started < 2
+
+
+def test_rows_are_found_next_to_comments() -> None:
+    sql = "INSERT INTO t VALUES /* a */ (?, ?) /* b */, /* c */ (?, ?) /* d */ RETURNING id"
+    rest, rows = _sql.cut_rows(sql)
+    assert rows == ["(?, ?) /* b */, /* c */ (?, ?)"]
+    assert rest == "INSERT INTO t VALUES /* a */  /* d */ RETURNING id"

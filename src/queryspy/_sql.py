@@ -27,7 +27,7 @@ _TOKENS = re.compile(
     r"|(?P<end>\))"
     # not the name of a CTE: ``merge AS (...)``, ``replace (x) AS (...)``
     r"|\b(?P<verb>SELECT|INSERT|UPDATE|DELETE|MERGE|REPLACE)\b(?!\s*(?:\([\w\s,]*\)\s*)?\bAS\b)"
-    r"|\b(?P<rows>VALUES|UNNEST)\s*(?=\(|ROW\b)",
+    rf"|\b(?P<rows>VALUES|UNNEST){COMMENTS}(?=\(|ROW\b)",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -38,7 +38,7 @@ _SOME_KEYS = rf"{_KEYS}(?:\s*,\s*{_KEYS})*"
 _KEY_LIST = re.compile(rf"\bIN\s*\(\s*(?:VALUES\s*)?{_SOME_KEYS}\s*\)", re.IGNORECASE)
 _KEY_ARRAY = re.compile(rf"(\bANY\s*\(\s*ARRAY\s*\[)\s*{_SOME_KEYS}\s*\]", re.IGNORECASE)
 
-_NEXT_ROW = re.compile(rf"\s*,?{COMMENTS}(?:ROW\s*)?\(", re.IGNORECASE)
+_NEXT_ROW = re.compile(rf"{COMMENTS}(?:,{COMMENTS})?(?:ROW\s*)?\(", re.IGNORECASE)
 
 _LINE_COMMENT = re.compile(
     r"""(?P<kept>'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|/\*.*?\*/)|--[^\n]*""", re.DOTALL

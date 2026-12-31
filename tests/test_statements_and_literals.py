@@ -138,7 +138,7 @@ def test_a_list_of_any_length_is_the_same_statement(lists: tuple[str, str]) -> N
 
 
 def test_an_array_of_any_length_is_the_same_statement() -> None:
-    for keys in ("1", "1, 2", "?,?"):
+    for keys in ("1", "1, 2", "?,?", "-1, 2", "1, -2"):
         label = f"SELECT a FROM t WHERE v = ANY(ARRAY[{keys}]) AND b = ARRAY[1, 2]"
         assert canonical_label(label) == (
             "SELECT a FROM t WHERE v = ANY(ARRAY[...]) AND b = ARRAY[?, ?]"

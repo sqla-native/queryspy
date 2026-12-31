@@ -85,7 +85,7 @@ higher default would let a two-item collection slip through unreported."""
 # What a minus follows when it is a sign: an operator or a word that a value comes after.
 # Behind a name, a value or a bracket it takes one from the other.
 BEFORE_A_SIGN = (
-    r"(?:[=<>(,+*/%]\s*|-\s+|(?i:\b(?:SELECT|WHERE|AND|OR|NOT|BETWEEN|LIKE|IN|IS"
+    r"(?:[=<>(\[,+*/%]\s*|-\s+|(?i:\b(?:SELECT|WHERE|AND|OR|NOT|BETWEEN|LIKE|IN|IS"
     r"|WHEN|THEN|ELSE|LIMIT|OFFSET|BY|RETURNING))\s+)"
 )
 # One token at a time: a quoted identifier (kept as it is), a string literal, or

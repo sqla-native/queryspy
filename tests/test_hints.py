@@ -12,6 +12,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from sqlalchemy.pool import StaticPool
 
 from queryspy import record
+from queryspy._detect import Finding
 from queryspy._hints import hint_for
 
 from .conftest import Address, Team, User
@@ -236,3 +237,11 @@ def test_the_columns_of_a_subclass() -> None:
         "Dog has columns in a table of its own: load them with the query, "
         ".options(selectin_polymorphic(<the base class>, [Dog]))"
     ]
+
+
+def test_the_rows_of_an_array_are_sent_together() -> None:
+    sql = "INSERT INTO team (name) SELECT * FROM unnest(:names)"
+    finding = Finding("write_loop", "INSERT team", 3, sql, None)
+    assert hint_for(finding) == (
+        "send the rows together: one statement, with arrays that hold all of the items"
+    )

@@ -114,6 +114,7 @@ _WRITE_FIXES = {
 
 
 _UPSERT = re.compile(r"\bON (?:CONFLICT|DUPLICATE KEY)\b", re.IGNORECASE)
+_ARRAYS = re.compile(r"\bUNNEST\s*\(", re.IGNORECASE)
 _FROM_A_QUERY = re.compile(r"INSERT INTO [^()]+ (?:\([^()]*\) )?SELECT\b", re.IGNORECASE)
 
 
@@ -121,6 +122,8 @@ def _write_hint(finding: Finding) -> str:
     if _UPSERT.search(finding.sql):
         return "write the rows together: session.execute(statement, rows), with the same upsert"
     if _FROM_A_QUERY.match(finding.sql):
+        if _ARRAYS.search(finding.sql):
+            return "send the rows together: one statement, with arrays that hold all of the items"
         return "copy them together: one insert(...).from_select(...) for all of the items"
     return _write_together(finding.label)
 
