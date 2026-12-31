@@ -244,6 +244,10 @@ def _is_walk(runs: list[_Values], is_per_item: Callable[[], bool]) -> bool:
         found, counts = bool(moving) and runs[0].after_a_row and _moves_on(moving), False
     # The few names after each name of a sorted list move on like pages do. Only a number
     # shows that they overlap.
+    if counts and not _full_pages([*moving[0], moving[0][-1]], size):
+        # The last step is shorter than a page. It may follow the last page, or be a loop
+        # over a few items: two of them have no other step.
+        counts = False
     return found and (counts or size >= _SMALLEST_CHUNK or not is_per_item())
 
 
@@ -267,7 +271,10 @@ def _is_split_by_key(runs: list[_Values]) -> bool:
         sizes[0] > 1
         and _all_equal(sizes[:-1])
         and sizes[-1] <= sizes[0]
-        and all(before.high == after.low for before, after in pairwise(ranges))
+        and (
+            all(before.high == after.low for before, after in pairwise(ranges))
+            or all(before.low == after.high for before, after in pairwise(ranges))
+        )
     )
 
 
@@ -294,7 +301,7 @@ def _is_chunked(runs: list[_Values], is_split: Callable[[], bool]) -> bool:
     if sizes[0] < 2 or not _all_equal(sizes[:-1]):
         return False
     if len(set().union(*chunks)) < sum(sizes):
-        return False
+        return sizes[0] >= _SMALLEST_CHUNK and is_split()
     return sizes[0] >= _SMALLEST_CHUNK or is_split()
 
 
