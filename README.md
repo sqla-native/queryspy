@@ -294,7 +294,7 @@ Not here: Django and Peewee. Older SQLAlchemy than 2.0 is not supported either.
 When a repeat is left alone is the hard part of a tool like this. The rules for pages, chunks and
 ranges, how a loop is told from code that only jumps back, and what a baseline tolerates are
 modelled in [Lean 4](https://github.com/sqla-native/queryspy-proofs), a language for proofs that a machine checks. Writing the proofs turned up
-errors that no test had, and each is fixed and has a test now. They cover these parts and not the
+errors that no test had, and each is fixed or listed as a limit. They cover these parts and not the
 whole of queryspy: [what is proved, and what is not](https://sqla-native.github.io/queryspy/scenarios/#what-is-proved).
 
 ## What it does not do

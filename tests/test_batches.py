@@ -205,6 +205,13 @@ DELIBERATE = {
         text(f"SELECT id FROM user WHERE (id, name) IN (VALUES {pairs})")
         for pairs in (_keys(f"({n}, 'x')" for n in range(start, start + 50)) for start in (1, 51))
     ],
+    "chunks of one list of pairs, with one left": [
+        text(f"SELECT id FROM user WHERE (id, name) IN (VALUES {pairs})")
+        for pairs in (
+            _keys(f"({n}, 'x')" for n in range(start, end))
+            for start, end in ((1, 51), (51, 101), (101, 102))
+        )
+    ],
     "chunks of one list of pairs": [
         select(User.id).where(tuple_(User.id, User.name).in_([(n + k, "x") for k in range(50)]))
         for n in (1, 51, 101)
@@ -362,6 +369,16 @@ LOOPS = {
     "text that leaves out a long list for every item": [
         text(f"SELECT id FROM user WHERE id NOT IN ({_keys(range(start, start + 50))})")
         for start in (1, 51, 101)
+    ],
+    "text with one pair for every item": [
+        text(f"SELECT id FROM user WHERE (id, name) IN (VALUES ({n}, 'x'))") for n in (1, 2, 3)
+    ],
+    "text with long lists that share a pair": [
+        text(
+            f"SELECT id FROM user WHERE (id, name) IN "
+            f"(VALUES {_keys(f'({n}, 1)' for n in range(start, end))})"
+        )
+        for start, end in ((1, 51), (51, 101), (50, 51))
     ],
     "text with pairs of its own for every item": [
         text(f"SELECT id FROM user WHERE (id, name) IN (VALUES (:id, 'x'), ({n}, 'y'))").bindparams(

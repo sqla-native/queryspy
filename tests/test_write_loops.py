@@ -147,6 +147,19 @@ def _one_kind_or_the_other_for_each(session: Session) -> None:
         session.execute(one.values(name=name))
 
 
+def _delete_two_pairs_for_each(session: Session) -> None:
+    pairs = "(VALUES (:user, :first), (:user, :first + 1))"
+    for n in (1, 2, 3):
+        session.execute(
+            text(f"DELETE FROM address WHERE (user_id, id) IN {pairs}"), {"user": n, "first": n}
+        )
+
+
+def _insert_the_same_row_after_a_comment(session: Session) -> None:
+    for _ in range(3):
+        session.execute(text("-- name: add_team\nINSERT INTO team (name) VALUES ('same')"))
+
+
 LOOPS: dict[str, tuple[Work, str]] = {
     "update": (_update_each, "UPDATE user"),
     "update, another value each": (_update_each_to_its_own_value, "UPDATE user"),
@@ -160,6 +173,8 @@ LOOPS: dict[str, tuple[Work, str]] = {
     "text with the value in it": (_text_with_the_value_in_it, "DELETE address"),
     "text with a tag before it": (_text_with_a_tag, "DELETE address"),
     "text with a list of any length": (_text_with_a_short_list_for_each, "DELETE address"),
+    "pairs of keys for each": (_delete_two_pairs_for_each, "DELETE address"),
+    "equal rows, after a comment": (_insert_the_same_row_after_a_comment, "INSERT team"),
     "one of two names": (_one_kind_or_the_other_for_each, "UPDATE user"),
     "driver SQL": (_driver_sql_each, "REPLACE team"),
     "text after a CTE": (_text_after_a_cte, "write"),
@@ -202,8 +217,8 @@ def _many_rows_per_statement(session: Session) -> None:
 
 def _many_rows_in_text(session: Session) -> None:
     for n in (100, 200, 300):
-        rows = "(:id, 'x'), (:id + 1, 'y')"
-        session.execute(text(f"INSERT INTO team (id, name) VALUES {rows}"), {"id": n})
+        rows = "(:id, 'x'), -- and the next\n (:id + 1, 'y')"
+        session.execute(text(f"INSERT INTO team (id, name) -- two\nVALUES {rows}"), {"id": n})
 
 
 def _many_rows_for_the_driver(session: Session) -> None:
@@ -393,6 +408,9 @@ def test_arrays_make_a_row_for_each_of_their_values() -> None:
     assert not writes_many_rows(_runs(UNNEST, *({"a": [n], "b": ["x"]} for n in range(3))))
     tags = "INSERT INTO t (a, b) SELECT unnest(:a), :b"
     assert not writes_many_rows(_runs(tags, *({"a": [n], "b": ["x", "y"]} for n in range(3))))
+    for keys in ("IN (SELECT unnest(:a))", "= ANY /* a */ (SELECT /* b */ unnest(:a))"):
+        chosen = f"DELETE FROM t WHERE a {keys}"
+        assert not writes_many_rows(_runs(chosen, *({"a": [n, n + 9]} for n in range(3))))
     each = "UPDATE t SET b = 1 WHERE a = :a AND b IN (SELECT unnest(:b))"
     assert not writes_many_rows(_runs(each, *({"a": n, "b": ["x", "y"]} for n in range(3))))
 

@@ -31,7 +31,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is left, no longer passes for a number of attempts. A baseline can gain entries from this.
 - **Lists of different lengths written into the SQL** are one statement, so a loop with a list
   for each item is found. Its label says `IN (...)`. Older baselines still match.
-- **A write after a comment**, as in `/* job */ DELETE ...`, is seen. One inside of a CTE that a
+- **A write after a comment**, as in `/* job */ DELETE ...`, is seen, and a `--` comment in `text()`
+  no longer hides what follows it. It is left out of the label, so a baseline entry with one
+  comes back as new. A write inside of a CTE that a
   `SELECT` returns the rows of is a `write_loop` and no longer a `repeated_statement`.
 
 ## [0.16.1] - 2026-12-31

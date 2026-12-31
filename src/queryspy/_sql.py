@@ -34,16 +34,30 @@ _TOKENS = re.compile(
 # One value, as a placeholder of any driver or a name, with the type some of them add.
 _PLACE = r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)(?:::[\w ]+(?:\([\d?, ]*\))?)?"
 _KEYS = rf"(?:{_PLACE}|\(\s*{_PLACE}(?:\s*,\s*{_PLACE})*\s*\))"
-_KEY_LIST = re.compile(rf"\bIN\s*\(\s*(?:VALUES\s*)?{_KEYS}(?:\s*,\s*{_KEYS})*\s*\)", re.IGNORECASE)
+_SOME_KEYS = rf"{_KEYS}(?:\s*,\s*{_KEYS})*"
+_KEY_LIST = re.compile(rf"\bIN\s*\(\s*(?:VALUES\s*)?{_SOME_KEYS}\s*\)", re.IGNORECASE)
+_KEY_ARRAY = re.compile(rf"(\bANY\s*\(\s*ARRAY\s*\[)\s*{_SOME_KEYS}\s*\]", re.IGNORECASE)
 
 _NEXT_ROW = re.compile(rf"\s*,?{COMMENTS}(?:ROW\s*)?\(", re.IGNORECASE)
+
+_LINE_COMMENT = re.compile(
+    r"""(?P<kept>'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|/\*.*?\*/)|--[^\n]*""", re.DOTALL
+)
+# ``IN (VALUES (1, 'a'), (2, 'b'))``, ``ANY (SELECT unnest(:ids))``: keys, and no rows.
+_ASKS_FOR = re.compile(
+    rf"\b(?:IN|ANY){COMMENTS}\({COMMENTS}(?:SELECT\b{COMMENTS})?$", re.IGNORECASE
+)
 
 _MAX_SHAPES = 512
 _rendered: dict[Any, str] = {}
 
 
 def _compile(statement: Any) -> str:
-    return " ".join(str(statement).split())
+    sql = str(statement)
+    if "--" in sql:
+        # On one line, all that follows such a comment would be a part of it.
+        sql = _LINE_COMMENT.sub(lambda match: match["kept"] or " ", sql)
+    return " ".join(sql.split())
 
 
 def render(statement: Any) -> str:
@@ -63,7 +77,7 @@ def render(statement: Any) -> str:
 def same_lists(sql: str) -> str:
     """``sql`` without the length of a list of keys that was written into it, which is the
     only difference between a query for two of them and one for three."""
-    return _KEY_LIST.sub("IN (...)", sql)
+    return _KEY_ARRAY.sub(r"\1...]", _KEY_LIST.sub("IN (...)", sql))
 
 
 def write_after_ctes(sql: str) -> str | None:
@@ -106,7 +120,7 @@ def cut_rows(sql: str) -> tuple[str, list[str]]:
     cut: list[str] = []
     at = 0
     for match in _TOKENS.finditer(sql):
-        if not match["rows"] or match.start() < at:
+        if not match["rows"] or match.start() < at or _ASKS_FOR.search(sql, at, match.start()):
             continue
         rows, end = 0, match.end()
         while (row := _NEXT_ROW.match(sql, end)) is not None:

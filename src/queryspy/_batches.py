@@ -216,8 +216,9 @@ def _lists_of_text(sql: str, value_of: Callable[[str], Any]) -> tuple[str, list[
             else value_of(member["value"])
             for member in _ONE_MEMBER.finditer(match[match.lastgroup or 0])
         ]
-        # One name can stand for all of them.
-        lists.append(keys[0] if len(keys) == 1 and isinstance(keys[0], _LISTS) else keys)
+        # One name can stand for all of them. One pair of keys is only one.
+        is_one_name = len(keys) == 1 and match[match.lastgroup or 0].lstrip()[0] != "("
+        lists.append(keys[0] if is_one_name and isinstance(keys[0], _LISTS) else keys)
         return "IN (...)"
 
     return _TEXT_LISTS.sub(take, sql), lists

@@ -65,6 +65,21 @@ def test_what_has_no_cache_key_is_rendered_every_time(renders: list[object]) -> 
     assert len(renders) == 2
 
 
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT 1 -- one\nFROM t", "SELECT 1 FROM t"),
+        ("-- all of it", ""),
+        (
+            "SELECT '--' AS a, \"--\" /* -- */ -- '\nFROM `--`",
+            "SELECT '--' AS a, \"--\" /* -- */ FROM `--`",
+        ),
+    ],
+)
+def test_a_comment_ends_with_its_line(sql: str, expected: str) -> None:
+    assert _sql.render(text(sql)) == expected
+
+
 def test_the_cache_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_sql, "_MAX_SHAPES", 2)
     for name in ("a", "b", "c"):

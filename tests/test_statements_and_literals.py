@@ -137,6 +137,14 @@ def test_a_list_of_any_length_is_the_same_statement(lists: tuple[str, str]) -> N
         )
 
 
+def test_an_array_of_any_length_is_the_same_statement() -> None:
+    for keys in ("1", "1, 2", "?,?"):
+        label = f"SELECT a FROM t WHERE v = ANY(ARRAY[{keys}]) AND b = ARRAY[1, 2]"
+        assert canonical_label(label) == (
+            "SELECT a FROM t WHERE v = ANY(ARRAY[...]) AND b = ARRAY[?, ?]"
+        )
+
+
 @pytest.mark.parametrize("rest", ["IN (SELECT a FROM u)", "IN (?, a)", "IN (__[POSTCOMPILE_v_1])"])
 def test_what_is_no_list_of_values_stays(rest: str) -> None:
     assert canonical_label(f"SELECT a FROM t WHERE v {rest}") == f"SELECT a FROM t WHERE v {rest}"
