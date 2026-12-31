@@ -14,16 +14,29 @@ from typing import Any
 
 from ._internals import cache_key
 
-__all__ = ["render", "write_after_ctes"]
+__all__ = ["COMMENTS", "cut_rows", "render", "same_lists", "write_after_ctes"]
 
-_STARTS_WITH_CTES = re.compile(r"\s*WITH\b", re.IGNORECASE)
-_VERBS = re.compile(
+COMMENTS = r"(?:\s|--[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/)*"
+"""What can stand before a statement: a tag of the application's, say."""
+
+_STARTS_WITH_CTES = re.compile(rf"{COMMENTS}WITH\b", re.IGNORECASE)
+_TOKENS = re.compile(
     r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|\[[^\]]*\]"""  # quoted: skip
     r"|--[^\n]*|/\*.*?\*/"  # comment: skip
-    r"|(?P<bracket>[()])"
-    r"|\b(?P<verb>SELECT|INSERT|UPDATE|DELETE|MERGE|REPLACE)\b",
+    r"|\((?:\s*(?P<inside>INSERT|UPDATE|DELETE|MERGE)\s+(?!AS\b)[^\s)])?"  # a CTE that writes
+    r"|(?P<end>\))"
+    # not the name of a CTE: ``merge AS (...)``, ``replace (x) AS (...)``
+    r"|\b(?P<verb>SELECT|INSERT|UPDATE|DELETE|MERGE|REPLACE)\b(?!\s*(?:\([\w\s,]*\)\s*)?\bAS\b)"
+    r"|\b(?P<rows>VALUES|UNNEST)\s*(?=\(|ROW\b)",
     re.IGNORECASE | re.DOTALL,
 )
+
+# One value, as a placeholder of any driver or a name, with the type some of them add.
+_PLACE = r"(?:\?|%s|%\(\w+\)s|:\w+|\$\d+)(?:::[\w ]+(?:\([\d?, ]*\))?)?"
+_KEYS = rf"(?:{_PLACE}|\(\s*{_PLACE}(?:\s*,\s*{_PLACE})*\s*\))"
+_KEY_LIST = re.compile(rf"\bIN\s*\(\s*(?:VALUES\s*)?{_KEYS}(?:\s*,\s*{_KEYS})*\s*\)", re.IGNORECASE)
+
+_NEXT_ROW = re.compile(rf"\s*,?{COMMENTS}(?:ROW\s*)?\(", re.IGNORECASE)
 
 _MAX_SHAPES = 512
 _rendered: dict[Any, str] = {}
@@ -47,20 +60,59 @@ def render(statement: Any) -> str:
     return sql
 
 
+def same_lists(sql: str) -> str:
+    """``sql`` without the length of a list of keys that was written into it, which is the
+    only difference between a query for two of them and one for three."""
+    return _KEY_LIST.sub("IN (...)", sql)
+
+
 def write_after_ctes(sql: str) -> str | None:
     """``UPDATE`` for ``WITH c AS (...) UPDATE t ...``: how a statement that starts
     with CTEs writes, or ``None`` when it reads or starts with something else.
 
     What a CTE does is in brackets, so the first verb outside them is the
-    statement's own.
+    statement's own. Behind it a ``SELECT`` may only return what a CTE wrote.
     """
     if _STARTS_WITH_CTES.match(sql) is None:
         return None
     depth = 0
-    for match in _VERBS.finditer(sql):
-        if match["bracket"]:
-            depth += 1 if match["bracket"] == "(" else -1
+    inside: str | None = None
+    for match in _TOKENS.finditer(sql):
+        if match[0][0] == "(":
+            depth += 1
+            inside = inside or match["inside"]
+        elif match["end"]:
+            depth -= 1
         elif match["verb"] and depth == 0:
-            verb = match["verb"].upper()
-            return None if verb == "SELECT" else verb
+            verb = match["verb"] if match["verb"].upper() != "SELECT" else inside
+            return verb and verb.upper()
     return None
+
+
+def _end_of_brackets(sql: str, start: int) -> int:
+    """Where the brackets that open just before ``start`` are closed."""
+    depth = 1
+    for match in _TOKENS.finditer(sql, start):
+        depth += (match[0][0] == "(") - bool(match["end"])
+        if depth == 0:
+            return match.end()
+    return len(sql)
+
+
+def cut_rows(sql: str) -> tuple[str, list[str]]:
+    """The text without the rows that are written into it, and those: every list after
+    ``VALUES`` with more than one row in it, and the arrays that ``unnest()`` makes rows of."""
+    kept: list[str] = []
+    cut: list[str] = []
+    at = 0
+    for match in _TOKENS.finditer(sql):
+        if not match["rows"] or match.start() < at:
+            continue
+        rows, end = 0, match.end()
+        while (row := _NEXT_ROW.match(sql, end)) is not None:
+            rows, end = rows + 1, _end_of_brackets(sql, row.end())
+        if rows > 1 or match["rows"].upper() == "UNNEST":
+            kept.append(sql[at : match.end()])
+            cut.append(sql[match.end() : end])
+            at = end
+    return "".join([*kept, sql[at:]]), cut

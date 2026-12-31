@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -68,3 +70,25 @@ def test_the_cache_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("a", "b", "c"):
         assert _sql.render(text(f"SELECT {name}")) == f"SELECT {name}"
     assert len(_sql._rendered) == 1
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("INSERT INTO t VALUES (1), (2) RETURNING a", ("VALUES  RETURNING a", ["(1), (2)"])),
+        ("INSERT INTO t VALUES (f(1), 2)", ("VALUES (f(1), 2)", [])),
+        ("INSERT INTO t VALUES (1, 2), (3", ("VALUES ", ["(1, 2), (3"])),
+        ("INSERT INTO t VALUES (1), (f(2)), (3)", ("VALUES ", ["(1), (f(2)), (3)"])),
+    ],
+)
+def test_the_rows_written_into_a_statement(sql: str, expected: tuple[str, list[str]]) -> None:
+    rest, rows = _sql.cut_rows(sql)
+    assert (rest.removeprefix("INSERT INTO t "), rows) == expected
+
+
+def test_a_very_long_statement_is_read_in_no_time() -> None:
+    started = time.perf_counter()
+    for rows in ("(1, 2), " * 20_000, "(1, " * 5_000, "(1, 'x'), " * 20_000 + "(1, 'x')"):
+        _sql.cut_rows(f"INSERT INTO t VALUES {rows}")
+        _sql.same_lists(f"SELECT a FROM t WHERE (b, c) IN ({rows}")
+    assert time.perf_counter() - started < 2

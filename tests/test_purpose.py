@@ -70,6 +70,55 @@ WAITING = {
             if this.name == stop():
                 break
     """,
+    "an answer taken out of a result": """
+        while True:
+            result = session.execute(QUESTION)
+            names = result.scalars().all()
+            if stop() in names:
+                break
+    """,
+    "a part of the answer, with a name of its own": """
+        while True:
+            row = session.execute(QUESTION).one()
+            name = row.name
+            if name == stop():
+                break
+    """,
+    "a name for whether it is done": """
+        done = False
+        while not done:
+            name = session.scalar(QUESTION)
+            done = name == stop()
+    """,
+    "an answer with a name in the condition": """
+        while True:
+            print(name := session.scalar(QUESTION))
+            if name == stop():
+                break
+    """,
+    "one of two names": """
+        while True:
+            name, _bio = session.execute(QUESTION.add_columns(User.bio)).one()
+            if name == stop():
+                break
+    """,
+    "on to the next round while it is not there": """
+        while True:
+            name = session.scalar(QUESTION)
+            if name != stop():
+                print(name)
+                continue
+            return name
+    """,
+    "a match": """
+        while True:
+            name = session.scalar(QUESTION)
+            match name == stop():
+                case True:
+                    return name
+                case _:
+                    pass
+    """,
     "several lines": """
         while (
             session.scalar(
@@ -108,6 +157,57 @@ ASKING_AGAIN = {
             name = session.scalar(QUESTION)
             if name:
                 print(name)
+    """,
+    "once for each item, by its number": """
+        items = [3, 4, 5]
+        for number in range(len(items)):
+            name = session.scalar(QUESTION)
+            if name is None:
+                raise LookupError(items[number])
+    """,
+    "once for each item that is left": """
+        items = [3, 4, 5]
+        while items:
+            item = items.pop()
+            name = session.scalar(QUESTION)
+            if name is None:
+                raise LookupError(item)
+    """,
+    "with an if that goes on, and more to do": """
+        for _attempt in range(3):
+            name = session.scalar(QUESTION)
+            if name == "nobody":
+                continue
+            print(name)
+    """,
+    "with a match that only goes on": """
+        for _attempt in range(3):
+            name = session.scalar(QUESTION)
+            match name:
+                case "nobody":
+                    print(name)
+    """,
+    "kept in a list, by the number that ends the loop": """
+        names = {}
+        for number in range(3):
+            names[number] = session.scalar(QUESTION)
+            if number == 5:
+                break
+    """,
+    "kept on an object that says something else": """
+        this.stopped = False
+        for _attempt in range(3):
+            this.name = session.scalar(QUESTION)
+            if this.stopped:
+                break
+    """,
+    "by a session that is asked something else": """
+        def ask(session):
+            return session.scalar(QUESTION)
+        for _attempt in range(3):
+            ask(session)
+            if session.in_nested_transaction():
+                break
     """,
     "with a function in it that leaves": """
         for _attempt in range(3):
@@ -155,6 +255,13 @@ SPLITTING = {
         for number, piece in enumerate(this.batched(KEYS, 2)):
             session.scalars(SOME(piece)).all()
     """,
+    "a function that says so in its name": """
+        iter_chunks = in_batches = _chunks
+        for pieces in iter_chunks(KEYS, 2), in_batches(KEYS[:4], 2):
+            pass
+        for piece in iter_chunks(KEYS, 2):
+            session.scalars(SOME(piece)).all()
+    """,
 }
 
 LISTS = {
@@ -164,6 +271,18 @@ LISTS = {
     """,
     "a list for each item": """
         for piece in [[1, 2], [3, 4], [5, 6]]:
+            session.scalars(SOME(piece)).all()
+    """,
+    "a list for each item, of one batch": """
+        def load_batch(number):
+            return [[1, 2], [3, 4], [5, 6]]
+        for piece in load_batch(1):
+            session.scalars(SOME(piece)).all()
+    """,
+    "a list for each item that is called a batch": """
+        def open_batches():
+            return [[1, 2], [3, 4], [5, 6]]
+        for piece in open_batches():
             session.scalars(SOME(piece)).all()
     """,
     "a list for each item, by a name": """
@@ -209,6 +328,7 @@ LISTS = {
 
 MODULE = """
 import itertools
+from threading import Event
 from time import sleep
 from types import SimpleNamespace
 
@@ -251,6 +371,13 @@ def before_id(number):
 
 def in_text(session, rest, name):
     return session.execute(text(f"SELECT name FROM user WHERE {rest}"), {"name": name}).all()
+
+
+asyncio = SimpleNamespace(wait=lambda tasks: None)
+
+
+def wait_for(result, seconds):
+    return result
 
 
 def _until(times):
@@ -429,6 +556,23 @@ ROUNDS = {
                 this.time.sleep(0.001)
                 continue
     """,
+    "an event that ends it": """
+        event = Event()
+        while not event.wait(0.001):
+            session.scalar(select(User.name).where(User.id == next(this.numbers)))
+            if stop() == "u0":
+                event.set()
+    """,
+    "an event that can cut the pause short": """
+        while stop() != "u0":
+            session.scalar(select(User.name).where(User.id == next(this.numbers)))
+            Event().wait(timeout=0.001)
+    """,
+    "an event of asyncio, with a limit": """
+        while stop() != "u0":
+            session.scalar(select(User.name).where(User.id == next(this.numbers)))
+            wait_for(Event().wait(0), 0.001)
+    """,
     "an object that is reloaded": """
         users = [session.get(User, number) for number in KEYS[:1]] * 9
         while stop() != "u0":
@@ -461,6 +605,28 @@ NO_ROUNDS = {
                 session.scalar(select(User.name).where(User.id == number))
             sleep(0.001)
             return
+    """,
+    "waits for something else to happen": """
+        event = Event()
+        event.set()
+        while stop() != "u0":
+            session.scalar(select(User.name).where(User.id == next(this.numbers)))
+            event.wait()
+    """,
+    "waits for its own work": """
+        while stop() != "u0":
+            asyncio.wait([session.scalar(select(User.name).where(User.id == next(this.numbers)))])
+    """,
+    "work with a limit": """
+        while stop() != "u0":
+            wait_for(session.scalar(select(User.name).where(User.id == next(this.numbers))), 5)
+    """,
+    "a function called wait": """
+        def wait(seconds):
+            return None
+        while stop() != "u0":
+            session.scalar(select(User.name).where(User.id == next(this.numbers)))
+            wait(5)
     """,
     "only lets others run": """
         while stop() != "u0":

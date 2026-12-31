@@ -51,7 +51,7 @@ from ._purpose import (
     waits_for_an_answer,
 )
 from ._reads import Load
-from ._sql import render
+from ._sql import render, same_lists
 from ._writes import describe, writes_on_purpose
 
 if TYPE_CHECKING:
@@ -369,11 +369,15 @@ def _waits_for_one_object(group: list[QueryRecord]) -> Excuse | None:
     return Excuse.ANSWER if is_one and waits_for_an_answer(group) else _in_rounds(group)
 
 
+def _text_key(sql: str) -> str:
+    return same_lists(normalize_literals(sql))
+
+
 def _statement_key(record: QueryRecord) -> str | None:
     if record.is_eager_load:
         return None
     sql = record.sql
-    return None if is_probe(sql) else normalize_literals(sql)
+    return None if is_probe(sql) else _text_key(sql)
 
 
 def detect(
@@ -417,9 +421,7 @@ def detect_writes(
 
 
 def _writes_of(repeats: _Repeats) -> list[Finding]:
-    return repeats.find(
-        WRITE_LOOP, lambda record: normalize_literals(record.sql), writes_on_purpose
-    )
+    return repeats.find(WRITE_LOOP, lambda record: _text_key(record.sql), writes_on_purpose)
 
 
 def ignores_of_use(

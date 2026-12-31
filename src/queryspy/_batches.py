@@ -23,13 +23,14 @@ from sqlalchemy import Column, TextClause
 from sqlalchemy.orm import FromStatement
 from sqlalchemy.sql import operators, visitors
 from sqlalchemy.sql.elements import BindParameter, ClauseElement
+from sqlalchemy.sql.functions import FunctionElement
 from sqlalchemy.sql.selectable import TextualSelect
 
 from ._excuses import Excuse
 from ._internals import is_known, limit_of, offset_of
-from ._sql import render
+from ._sql import cut_rows, render
 
-__all__ = ["batched_as", "is_one_question"]
+__all__ = ["batched_as", "is_one_question", "writes_many_rows"]
 
 _RANGES = frozenset({operators.gt, operators.ge, operators.lt, operators.le})
 
@@ -72,6 +73,13 @@ def _bind_of(clause: Any) -> Any:
     return clause if isinstance(clause, BindParameter) else None
 
 
+def _is_any(clause: Any) -> bool:
+    """``= ANY (array)``, by ``any_()`` or by ``func.any()``: ``IN`` as PostgreSQL has it."""
+    return getattr(clause, "operator", None) is operators.any_op or (
+        isinstance(clause, FunctionElement) and getattr(clause, "name", "").lower() == "any"
+    )
+
+
 def _roles(statement: ClauseElement) -> dict[int, str]:
     """What each bound parameter is for, by ``id``; one not listed is plain."""
     roles = {
@@ -89,6 +97,8 @@ def _roles(statement: ClauseElement) -> dict[int, str]:
             cursors.update(part for part in parts if isinstance(part, Column))
         elif operator is operators.in_op:
             roles[id(node.right)] = "lists"
+        elif operator is operators.eq and _is_any(node.right):
+            roles.update((id(part), "lists") for part in visitors.iterate(node.right))
     for node in nodes:
         # ``a > 5 OR (a = 5 AND b > 7)``: the next page by two columns, spelled out.
         if getattr(node, "operator", None) is operators.eq and node.left in cursors:
@@ -153,6 +163,23 @@ _TEXT_ROLES = re.compile(
     rf"|(?:<=|>=|<(?!>)|(?<!<)>)\s*(?P<bounds>{_VALUE})",
     re.IGNORECASE,
 )
+# ``IN (1, 2)``, ``IN (:a, :b)``, ``IN ((1, 'x'), (2, 'y'))``, which SQLite
+# writes with ``VALUES`` in front, ``= ANY(ARRAY[1, 2])``, and
+# one name for all of them: the keys of one run. An expanding ``IN :ids`` is rendered as
+# ``IN (__[POSTCOMPILE_ids])``. Of what a query leaves out there are no chunks.
+_ROW = rf"\(\s*{_VALUE}(?:\s*,\s*{_VALUE})*\s*\)"
+_MEMBER = rf"(?:{_VALUE}|{_ROW})"
+_MEMBERS = rf"{_MEMBER}(?:\s*,\s*{_MEMBER})*"
+_TEXT_LISTS = re.compile(
+    rf"(?P<left_out>\bNOT\s+)?\bIN\s*\(\s*(?:(?:VALUES\s*)?(?P<keys>{_MEMBERS})"
+    rf"|__\[POSTCOMPILE_(?P<expanding>\w+)\])\s*\)"
+    rf"|(?<![<>!])=\s*ANY\s*\(\s*ARRAY\s*\[\s*(?P<array>{_MEMBERS})\s*\]"
+    r"|(?:(?<![<>!])=\s*ANY|\bUNNEST)\s*\(\s*(?:CAST\s*\(\s*)?(?P<bound>:\w+)",
+    re.IGNORECASE,
+)
+_ONE_MEMBER = re.compile(rf"(?P<row>{_ROW})|(?P<value>{_VALUE})")
+_ONE_VALUE = re.compile(_VALUE)
+_NAMED = re.compile(r"(?<!:):(\w+)")
 _NOT = re.compile(r"\bNOT\b", re.IGNORECASE)
 _LISTS = (list, tuple, set, frozenset)
 _NAMES_OF_ROLES = {"skipped": "offset", "page": "limit"}
@@ -173,6 +200,29 @@ def _given_to(statement: TextClause | str, given: Mapping[str, Any]) -> dict[str
     return {bind.key: _value(bind, given) for bind in binds}
 
 
+def _lists_of_text(sql: str, value_of: Callable[[str], Any]) -> tuple[str, list[Any]]:
+    """The text without the keys that it asks for, and those."""
+    lists: list[Any] = []
+
+    def take(match: re.Match[str]) -> str:
+        if match["left_out"]:
+            return match[0]
+        if match["expanding"]:
+            lists.append(value_of(f":{match['expanding']}"))
+            return "IN (...)"
+        keys: list[Any] = [
+            tuple(map(value_of, _ONE_VALUE.findall(member["row"])))
+            if member["row"]
+            else value_of(member["value"])
+            for member in _ONE_MEMBER.finditer(match[match.lastgroup or 0])
+        ]
+        # One name can stand for all of them.
+        lists.append(keys[0] if len(keys) == 1 and isinstance(keys[0], _LISTS) else keys)
+        return "IN (...)"
+
+    return _TEXT_LISTS.sub(take, sql), lists
+
+
 def _ways_of_text(sql: str) -> list[int]:
     """``_ways``, for each of the bounds in the text."""
     signs = [match[0][0] for match in _TEXT_ROLES.finditer(sql) if match["bounds"]]
@@ -190,29 +240,39 @@ def _read_text(statement: TextClause | str, given: Mapping[str, Any]) -> _Values
     values = _given_to(statement, given)
     roles: dict[str, list[Any]] = {"limit": [], "offset": [], "bounds": []}
     placed: set[str] = set()
+
+    def value_of(written: str) -> Any:
+        placed.add(written[1:])
+        return values[written[1:]] if written[0] == ":" else _written(written)
+
+    sql, lists = _lists_of_text(sql, value_of)
     for match in _TEXT_ROLES.finditer(sql):
         for name, value in match.groupdict().items():
             if value is not None:
-                placed.add(value[1:])
-                known = values[value[1:]] if value[0] == ":" else _written(value)
-                roles[_NAMES_OF_ROLES.get(name, name)].append(known)
+                roles[_NAMES_OF_ROLES.get(name, name)].append(value_of(value))
     if len(roles["limit"]) > 1 or len(roles["offset"]) > 1:
         # One of a subquery as well: which of them makes the pages is not clear.
         return None
-    others = [value for name, value in values.items() if name not in placed]
     return _Values(
         limit=next(iter(roles["limit"]), None),
         offset=next(iter(roles["offset"]), None),
-        plain=[_TEXT_ROLES.sub("", sql), *(v for v in others if not isinstance(v, _LISTS))],
+        plain=[
+            _TEXT_ROLES.sub("", sql),
+            *(value for name, value in values.items() if name not in placed),
+        ],
         bounds=roles["bounds"],
         ways=_ways_of_text(sql),
-        lists=[value for value in others if isinstance(value, _LISTS)],
+        lists=lists,
     )
+
+
+def _named(parameters: Any) -> Mapping[str, Any]:
+    return parameters if isinstance(parameters, Mapping) else {}
 
 
 def _read(statement: Any, parameters: Any) -> _Values | None:
     """The values of one run, or ``None`` when they cannot be told apart."""
-    given = parameters if isinstance(parameters, Mapping) else {}
+    given = _named(parameters)
     while isinstance(statement, FromStatement | TextualSelect):
         statement = statement.element
     if isinstance(statement, TextClause | str):
@@ -436,4 +496,54 @@ def is_one_question(runs: Iterable[tuple[Any, Any]]) -> bool:
         known = [_read(*run) for run in runs]
         return known[0] is not None and _all_equal(known)
     except Exception:
+        return False
+
+
+# --------------------------------------------------------------- several rows per write
+
+
+def _rows_of_text(statement: TextClause | str, given: Mapping[str, Any]) -> list[Any] | None:
+    """What a write in text has besides the rows it was given, if those are several. One
+    array for each column makes as many rows as it has values."""
+    rest, rows = cut_rows(render(statement))
+    values = _given_to(statement, given)
+    in_rows = {name for part in rows for name in _NAMED.findall(part)}
+    arrays = [values.get(name) for name in in_rows]
+    if not rows or any(isinstance(array, _LISTS) and len(array) < 2 for array in arrays):
+        return None
+    return [rest, *(value for name, value in values.items() if name not in in_rows)]
+
+
+def _keys_with_a_value_each(statement: Any, parameters: Any) -> list[Any]:
+    """The keys of an ``UPDATE`` that has a value for each of them, in a ``CASE``."""
+    values = _read(statement, parameters)
+    if values is None or len(values.lists) != 1:
+        return []
+    keys = values.lists[0]
+    return keys if len(keys) > 1 and all(key in values.plain for key in keys) else []
+
+
+def _gives_each_key_a_value(runs: Sequence[tuple[Any, Any]]) -> bool:
+    """Whether every run does, and for keys of its own. Two kinds that each run asks for
+    are no rows of its own."""
+    seen: set[Any] = set()
+    for run in runs:
+        keys = _keys_with_a_value_each(*run)
+        if not keys or not seen.isdisjoint(keys):
+            return False
+        seen.update(keys)
+    return True
+
+
+def writes_many_rows(runs: Sequence[tuple[Any, Any]]) -> bool:
+    """Whether each of these runs of one statement writes several rows with values of their
+    own: in a list after ``VALUES``, in arrays, or in a ``CASE`` with one for each key."""
+    statement = runs[0][0]
+    try:
+        if isinstance(statement, TextClause | str):
+            texts = [_rows_of_text(text, _named(given)) for text, given in runs]
+            return texts[0] is not None and _all_equal(texts)
+        return getattr(statement, "is_update", False) and _gives_each_key_a_value(runs)
+    except Exception:
+        # As in ``batched_as``: comparing the application's own types can raise.
         return False

@@ -140,10 +140,13 @@ splitting a long list of ids. Neither is reported:
   starting where the last one ended, or the same from the last key to the first
 
 Pages written as `text()` are known by the words in front of the values: `LIMIT 10
-OFFSET :start`, or `WHERE id > :last ... LIMIT 10`.
+OFFSET :start`, or `WHERE id > :last ... LIMIT 10`. Chunks are known there too, as `IN (1, 2)`,
+as `IN (:a, :b)`, as pairs in `(a, b) IN (...)` and as an array in `= ANY(:ids)`. A list of
+another length does not make it another query: a loop that writes the lines of each order into an
+`IN` is one finding.
 
 A shorter list is a chunk where the loop says so: `for start in range(0, len(ids), 20)`, or a
-function called `batched`, `chunks` or the like. Without that, two ids at a time look the
+function called `batched`, `chunks`, `iter_chunks` or the like. Without that, two ids at a time look the
 same as the two lines of each order, and are reported.
 
 Asking for "the ten names after this one" for every customer, sorted by name, moves on like
@@ -175,11 +178,15 @@ for order in orders:
 ```
 
 The same goes for `session.refresh(job)` until `job.state` changes, and for a queue that is
-read until nothing is left. The values have to be the same every time, and the loop has to be
-a `while` or a number of attempts, such as `for attempt in range(5)`. Where the source cannot
+read until nothing is left. The answer may get another name on the way, as in `jobs =
+result.scalars().all()` and then `if not jobs: break`. The values have to be the same every time, and the loop has to be
+a `while` or a number of attempts, such as `for attempt in range(5)`. Going over a list by number
+with `range(len(orders))`, or by taking items out of it until it is empty, is a loop over items.
+Where the source cannot
 be read, the repeat is reported.
 
-A `while` loop that sleeps between its rounds is left alone too, whatever it asks for. Each
+A `while` loop that sleeps between its rounds, or waits for a `threading.Event` for some
+seconds, is left alone too, whatever it asks for. Each
 round of a worker is work of its own:
 
 ```python
@@ -233,7 +240,8 @@ It covers the ORM, Core, `text()` and `exec_driver_sql()`, and a `flush()` or
 into. These loops have a reason and are left alone:
 
 - many rows per statement: `add_all()` and one flush, a list of rows, a multi-row
-  `VALUES`, an `UPDATE` for each chunk of a long list
+  `VALUES`, arrays in `unnest()`, an `UPDATE` for each chunk of a long list, or with a `CASE`
+  that has a value for each key
 - a savepoint per row, so that a bad row can be skipped
 - the same `UPDATE` or `DELETE` with the same values, run until nothing is left
 

@@ -47,6 +47,9 @@ _ORDERED = (ast.Gt, ast.GtE, ast.Lt, ast.LtE)
 _ATTEMPTS = frozenset({"range", "count"})
 """What a loop goes over when it has no items, only a number of tries."""
 
+_TAKERS = frozenset({"pop", "popitem", "popleft"})
+"""What takes an item out of a collection."""
+
 _CUTTERS = frozenset(
     {"batch", "batched", "batches", "chunk", "chunked", "chunks", "grouper", "ichunked", "sliced"}
 )
@@ -141,33 +144,91 @@ def _names(node: ast.AST) -> set[str]:
     }
 
 
+def _has(node: ast.AST, kinds: tuple[type[ast.AST], ...]) -> bool:
+    return any(isinstance(part, kinds) for part in _own(node))
+
+
 def _tests(loop: Any) -> Iterator[ast.expr]:
     """What decides whether the loop goes on."""
     if isinstance(loop, ast.While):
         yield loop.test
+    # ``if job.state != "done": continue`` decides it too, in a loop that ends by leaving.
+    ways = (*_LEAVES, ast.Continue) if isinstance(loop.body[-1], _LEAVES) else _LEAVES
     for node in _own(loop):
-        if isinstance(node, ast.If) and any(isinstance(part, _LEAVES) for part in _own(node)):
+        if isinstance(node, ast.If) and _has(node, ways):
             yield node.test
+        elif isinstance(node, ast.Match) and _has(node, _LEAVES):
+            yield node.subject
+
+
+def _filled(target: ast.expr) -> set[str]:
+    """The names that an assignment gives a value to. ``self.job = ...`` says nothing about
+    the rest of ``self``, and ``names[number] = ...`` nothing about the number."""
+    if isinstance(target, ast.Tuple | ast.List):
+        return set[str]().union(*map(_filled, target.elts))
+    if isinstance(target, ast.Subscript | ast.Starred):
+        return _filled(target.value)
+    return {ast.unparse(target)}
+
+
+def _assignments(loop: Any) -> Iterator[tuple[Any, set[str]]]:
+    """Each assignment in a loop, with the names it fills."""
+    for node in _own(loop):
+        if isinstance(node, ast.Assign):
+            yield node, set[str]().union(*map(_filled, node.targets))
+        elif isinstance(node, ast.AnnAssign | ast.NamedExpr) and node.value is not None:
+            yield node, _filled(node.target)
+
+
+def _handed_over(loop: Any, line: int) -> set[str]:
+    """What the call at ``line`` is given to fill, as in ``session.refresh(job)``. What it is
+    also asked for something is no answer: a session that ``load(session)`` takes, say."""
+    given: set[str] = set()
+    asked: set[str] = set()
+    for node in _own(loop):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            asked |= _names(node.func.value)
+        if isinstance(node, ast.Expr) and _covers(node, line):
+            calls = (part for part in ast.walk(node) if isinstance(part, ast.Call))
+            given.update(*(_names(argument) for call in calls for argument in call.args))
+    return given - asked
 
 
 def _learned(loop: Any, line: int) -> set[str]:
-    """What the statement at ``line`` gives a value: the names it assigns, or the
-    objects it hands over, as ``session.refresh(job)`` does."""
-    found: set[str] = set()
-    for node in _own(loop):
-        if isinstance(node, ast.Assign | ast.AnnAssign) and _covers(node, line):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            found.update(*map(_names, targets))
-        elif isinstance(node, ast.Expr) and _covers(node, line):
-            calls = (part for part in ast.walk(node) if isinstance(part, ast.Call))
-            found.update(*(_names(argument) for call in calls for argument in call.args))
+    """What the statement at ``line`` gives a value, and everything that gets its own from
+    that: ``jobs`` from ``result`` in ``jobs = result.scalars().all()``."""
+    assignments = list(_assignments(loop))
+    found = _handed_over(loop, line).union(
+        *(names for node, names in assignments if _covers(node, line))
+    )
+    values = [(_names(node.value), names) for node, names in assignments]
+    while more := [names for of, names in values if of & found and not names <= found]:
+        found = found.union(*more)
     return found
+
+
+def _is_attempts(over: Any) -> bool:
+    """Whether a loop goes over a number of tries. ``range(len(items))`` goes over items."""
+    return _called(over) in _ATTEMPTS and not any(_called(part) == "len" for part in over.args)
+
+
+def _takes_items(loop: ast.While) -> bool:
+    """``while items:`` with an ``items.pop()`` in it goes over them."""
+    tested = _names(loop.test)
+    return any(
+        isinstance(node, ast.Call)
+        and _called(node) in _TAKERS
+        and ast.unparse(getattr(node.func, "value", node.func)) in tested
+        for node in _own(loop)
+    )
 
 
 def _waits(loop: _Loop) -> bool:
     node = loop.node
-    counts = isinstance(node, ast.For) and _called(node.iter) in _ATTEMPTS
-    if not counts and not isinstance(node, ast.While):
+    if isinstance(node, ast.While):
+        if _takes_items(node):
+            return False
+    elif not (isinstance(node, ast.For) and _is_attempts(node.iter)):
         return False
     tests = list(_tests(node))
     learned = _learned(node, loop.line)
@@ -180,10 +241,25 @@ def waits_for_an_answer(group: list[QueryRecord]) -> bool:
     return all(loop is not None and _waits(loop) for loop in map(_loop_around, group))
 
 
+def _pauses(node: ast.Call) -> bool:
+    """``stop.wait(5)`` of an event: the pause of a worker that can be told to stop. Without a
+    time it waits for something to happen, and ``asyncio.wait(tasks)`` for work."""
+    function = node.func
+    if not isinstance(function, ast.Attribute) or function.attr != "wait":
+        return False
+    return ast.unparse(function.value) != "asyncio" and bool(node.args or node.keywords)
+
+
 def _sleeps(node: Any) -> bool:
     """Whether an expression waits for time to pass. ``sleep(0)`` only lets others run."""
-    if not isinstance(node, ast.Call) or _called(node).strip("_") != "sleep":
+    if not isinstance(node, ast.Call):
         return False
+    name = _called(node).strip("_")
+    if name == "wait_for":
+        # ``asyncio.wait_for(stop.wait(), 5)``. Of anything else it is a limit, not a pause.
+        return any(_called(part) == "wait" for part in node.args)
+    if name != "sleep":
+        return _pauses(node)
     return not any(isinstance(part, ast.Constant) and part.value == 0 for part in node.args)
 
 
@@ -197,6 +273,14 @@ def goes_in_rounds(group: list[QueryRecord]) -> bool:
 
 
 # ------------------------------------------------------------------------- splitting
+
+
+def _is_cutter(call: ast.Call) -> bool:
+    """``chunks``, and ``iter_chunks(ids, 50)`` or ``in_batches(ids)`` too. ``load_batch`` is
+    one piece."""
+    name = _called(call).strip("_").lower()
+    several = _CUTTERS - {"batch", "chunk"}
+    return name in _CUTTERS or bool(call.args and not several.isdisjoint(name.split("_")))
 
 
 def _cuts(node: Any, function: ast.AST) -> bool:
@@ -213,11 +297,10 @@ def _cuts(node: Any, function: ast.AST) -> bool:
         )
     if not isinstance(node, ast.Call):
         return False
-    name = _called(node).strip("_")
-    if name == "range":
+    if _called(node) == "range":
         return len(node.args) == 3
     # ``enumerate(chunks(...))``, ``tqdm(chunks(...))``
-    return name in _CUTTERS or any(_cuts(part, function) for part in node.args)
+    return _is_cutter(node) or any(_cuts(part, function) for part in node.args)
 
 
 def _splits(loop: _Loop) -> bool:
@@ -237,7 +320,7 @@ def _over_items(loop: _Loop) -> bool:
     if isinstance(node, ast.While) or _splits(loop):
         return False
     parts = getattr(node, "generators", (node,))
-    return not any(_called(part.iter) in _ATTEMPTS for part in parts)
+    return not any(_is_attempts(part.iter) for part in parts)
 
 
 def goes_over_items(group: list[QueryRecord]) -> bool:

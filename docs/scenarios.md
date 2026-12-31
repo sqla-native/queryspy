@@ -25,12 +25,12 @@ needs SQLAlchemy 2.0.32 or newer to be seen.
 | Relationships and queries, done wrong | 72 | 0 |
 | Relationships and queries, done well | 0 | 63 |
 | Every kind of mapping | 26 | 27 |
-| Core, `text()`, reports and paging | 17 | 23 |
-| Writes | 12 | 17 |
+| Core, `text()`, reports and paging | 18 | 25 |
+| Writes | 13 | 19 |
 | Repositories, jobs, caches, resolvers | 17 | 16 |
 | FastAPI, Flask, Pydantic, Jinja | 19 | 15 |
-| Asynchronous code and threads | 18 | 10 |
-| **All** | **181** | **171** |
+| Asynchronous code and threads | 19 | 12 |
+| **All** | **184** | **177** |
 
 ## Known gaps
 
