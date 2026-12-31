@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-31
+
 ### Fixed
 
 - **A query in an `except` is not in a loop for being there.** Python 3.12 jumps back from an
@@ -765,6 +767,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.16.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.16.1
 [0.16.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.16.0
 [0.15.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.15.0
 [0.14.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.14.0
