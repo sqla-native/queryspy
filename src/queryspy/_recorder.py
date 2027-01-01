@@ -489,9 +489,24 @@ def _is_refreshing(state: ORMExecuteState) -> bool:
     return refreshed is UNKNOWN or (refreshed is not None and refreshed is state.lazy_loaded_from)
 
 
-def _as_it_is(parameters: Any) -> Any:
-    """The values as they are now: a loop can fill one dict again for each of its queries."""
-    return dict(parameters) if type(parameters) is dict else parameters
+_FILLED = (list, dict, set)
+"""What a loop can empty and fill again for each of its queries."""
+
+
+def _copied(value: Any) -> Any:
+    return value.copy() if type(value) in _FILLED else value
+
+
+def _as_it_is(statement: Any, parameters: Any) -> Any:
+    """The values as they are now, those that a text was bound to before included."""
+    given: dict[str, Any] = {}
+    if isinstance(statement, TextClause):
+        for bind in statement.get_children():
+            if type(value := getattr(bind, "value", None)) in _FILLED:
+                given[getattr(bind, "key", "")] = _copied(value)
+    if type(parameters) is dict:
+        return given | {name: _copied(value) for name, value in parameters.items()}
+    return parameters or given
 
 
 def _plain_record(
@@ -508,7 +523,7 @@ def _plain_record(
         frame=frame,
         ignores=ignores(),
         step=step,
-        parameters=_as_it_is(parameters),
+        parameters=_as_it_is(statement, parameters),
     )
 
 
@@ -536,7 +551,7 @@ def _orm_record(
         ignores=ignores(),
         step=step,
         is_eager_load=bool(state.is_relationship_load) and not is_lazy_load,
-        parameters=_as_it_is(state.parameters),
+        parameters=_as_it_is(state.statement, state.parameters),
         parent=getattr(state.lazy_loaded_from if is_lazy_load else reloaded, "identity_key", None),
     )
 

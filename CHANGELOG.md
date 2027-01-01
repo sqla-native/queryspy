@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **One list of keys that is emptied and filled again for each query**, as in
+  `batch.clear()` after every 50, was reported although it is one long list in chunks. Each query
+  now counts with the keys that it ran with. A write for each item that reuses one list was
+  missed for the same reason.
+
 ## [0.18.1] - 2027-01-01
 
 ### Fixed

@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import (
     DDL,
     Engine,
+    bindparam,
     case,
     delete,
     event,
@@ -379,6 +380,18 @@ def test_one_dict_that_is_filled_again_for_each_row(session: Session) -> None:
         while (number := next(left, None)) is not None:
             given["id"] = number
             session.execute(text("UPDATE user SET bio = 'x' WHERE id = :id"), given)
+    assert _found(spy) == [("write_loop", "UPDATE user", 3)]
+
+
+def test_one_list_that_is_filled_again_for_each_row(session: Session) -> None:
+    rename = text("UPDATE user SET bio = 'x' WHERE id IN :ids")
+    rename = rename.bindparams(bindparam("ids", expanding=True))
+    left, ids = [1, 2, 3], [0]
+    with record(kinds="write_loop") as spy:
+        while left:
+            ids.clear()
+            ids.append(left.pop())
+            session.execute(rename, {"ids": ids})
     assert _found(spy) == [("write_loop", "UPDATE user", 3)]
 
 
