@@ -6,7 +6,17 @@ from collections.abc import Callable
 from typing import ClassVar
 
 import pytest
-from sqlalchemy import ForeignKey, create_engine, exists, func, insert, literal, select, text
+from sqlalchemy import (
+    ForeignKey,
+    bindparam,
+    create_engine,
+    exists,
+    func,
+    insert,
+    literal,
+    select,
+    text,
+)
 from sqlalchemy.dialects.sqlite import insert as upsert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column
 from sqlalchemy.pool import StaticPool
@@ -43,6 +53,26 @@ ADVICE: dict[str, tuple[Work, str]] = {
             session.execute(text(f"SELECT id FROM address WHERE user_id = {n}")).all() for n in IDS
         ],
         "fetch the rows in one statement - e.g. select(...).where(user_id.in_(ids)) - "
+        "instead of one query per item",
+    ),
+    "by a value in one dict that is filled again": (
+        lambda session: [
+            session.execute(text("SELECT id FROM address WHERE user_id = :n"), given).all()
+            for given in [{"n": 0}]
+            for n in IDS
+            if given.update(n=n) is None
+        ],
+        "fetch the rows in one statement - e.g. select(...).where(user_id.in_(ids)) - "
+        "instead of one query per item",
+    ),
+    "by a parameter in one dict that is filled again": (
+        lambda session: [
+            session.scalars(select(Address).where(Address.user_id == bindparam("n")), given).all()
+            for given in [{"n": 0}]
+            for n in IDS
+            if given.update(n=n) is None
+        ],
+        "fetch Address in one statement - e.g. select(...).where(address.user_id.in_(ids)) - "
         "instead of one query per item",
     ),
     "by a value that changes and one that does not": (

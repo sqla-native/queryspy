@@ -229,6 +229,12 @@ DELIBERATE = {
         (1, 80),
         (2, 5),
     ),
+    "pages of text by two columns, one of them with its table for once": _addresses(
+        "address.user_id > :user OR (user_id = :user AND id > :id)", (1, 60), (1, 80), (2, 5)
+    ),
+    "pages of text by two columns, one of them in capitals and quotes": _addresses(
+        'user_id > :user OR ("USER_ID" = :user AND id > :id)', (1, 60), (1, 80), (2, 5)
+    ),
     "pages of text by what a function makes of a column, written out": _addresses(
         "(abs(user_id) > :user OR (abs(user_id) = :user AND id > :id))", (1, 60), (1, 80), (2, 5)
     ),
@@ -461,6 +467,13 @@ LOOPS = {
     ),
     "one name in text for a limit and for whose rows they are": [
         text("SELECT id FROM address WHERE id > :id AND user_id = :id LIMIT 10").bindparams(id=n)
+        for n in (1, 11, 21)
+    ],
+    "one name in text for columns of two tables that are called the same": [
+        text(
+            "SELECT address.id FROM address JOIN user ON user.id > 0 "
+            "WHERE address.id > :id AND user.id = :id LIMIT 10"
+        ).bindparams(id=n)
         for n in (1, 11, 21)
     ],
     "one name in text for a position and for whose rows they are": _addresses(

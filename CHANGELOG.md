@@ -16,6 +16,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The next few rows after each item, in `text()`,** passed for pages and are reported now, where
   the loop gives the item to the query: `{"name": customer.name}`. So is a page for each item
   whose text has one name for the item and for where the page starts.
+- **One dict that is filled again for each query** counted with its last values for all of them. A
+  write for each item in a `while` loop was missed, and the `fix:` line of a loop said that the
+  values were the same every time.
 - **A worker that waits with a limit** is left alone: `async with asyncio.timeout(5): await
   stop.wait()`, or the same with anyio's `move_on_after(5)`.
 - **Rows moved to another table in steps** are no `write_loop`:

@@ -489,6 +489,11 @@ def _is_refreshing(state: ORMExecuteState) -> bool:
     return refreshed is UNKNOWN or (refreshed is not None and refreshed is state.lazy_loaded_from)
 
 
+def _as_it_is(parameters: Any) -> Any:
+    """The values as they are now: a loop can fill one dict again for each of its queries."""
+    return dict(parameters) if type(parameters) is dict else parameters
+
+
 def _plain_record(
     statement: Any, frame: AppFrame | None, step: Step | None, parameters: Any = None
 ) -> QueryRecord:
@@ -503,7 +508,7 @@ def _plain_record(
         frame=frame,
         ignores=ignores(),
         step=step,
-        parameters=parameters,
+        parameters=_as_it_is(parameters),
     )
 
 
@@ -531,7 +536,7 @@ def _orm_record(
         ignores=ignores(),
         step=step,
         is_eager_load=bool(state.is_relationship_load) and not is_lazy_load,
-        parameters=state.parameters,
+        parameters=_as_it_is(state.parameters),
         parent=getattr(state.lazy_loaded_from if is_lazy_load else reloaded, "identity_key", None),
     )
 
