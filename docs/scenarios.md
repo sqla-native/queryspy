@@ -26,11 +26,11 @@ needs SQLAlchemy 2.0.32 or newer to be seen.
 | Relationships and queries, done well | 0 | 63 |
 | Every kind of mapping | 26 | 27 |
 | Core, `text()`, reports and paging | 18 | 25 |
-| Writes | 13 | 19 |
+| Writes | 14 | 20 |
 | Repositories, jobs, caches, resolvers | 17 | 16 |
 | FastAPI, Flask, Pydantic, Jinja | 19 | 15 |
-| Asynchronous code and threads | 19 | 12 |
-| **All** | **184** | **177** |
+| Asynchronous code and threads | 21 | 14 |
+| **All** | **187** | **180** |
 
 ## Known gaps
 

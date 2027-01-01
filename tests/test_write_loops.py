@@ -2,17 +2,29 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 import pytest
-from sqlalchemy import DDL, Engine, case, delete, event, insert, literal, select, text, update
+from sqlalchemy import (
+    DDL,
+    Engine,
+    case,
+    delete,
+    event,
+    func,
+    insert,
+    literal,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from queryspy import Recorder, ignore, record
-from queryspy._batches import writes_many_rows
+from queryspy._batches import differs_in_bounds, writes_many_rows
 from queryspy._writes import is_single_write
 
 from .conftest import Address, Member, Team, User
@@ -160,6 +172,12 @@ def _insert_the_same_row_after_a_comment(session: Session) -> None:
         session.execute(text("-- name: add_team\nINSERT INTO team (name) VALUES ('same')"))
 
 
+def _flush_each_with_sql(session: Session) -> None:
+    for user in session.scalars(select(User)).all():
+        user.bio = func.upper(User.name)
+        session.flush()
+
+
 LOOPS: dict[str, tuple[Work, str]] = {
     "update": (_update_each, "UPDATE user"),
     "update, another value each": (_update_each_to_its_own_value, "UPDATE user"),
@@ -175,6 +193,7 @@ LOOPS: dict[str, tuple[Work, str]] = {
     "text with a list of any length": (_text_with_a_short_list_for_each, "DELETE address"),
     "pairs of keys for each": (_delete_two_pairs_for_each, "DELETE address"),
     "equal rows, after a comment": (_insert_the_same_row_after_a_comment, "INSERT team"),
+    "a flush for each, with SQL in it": (_flush_each_with_sql, "UPDATE user"),
     "one of two names": (_one_kind_or_the_other_for_each, "UPDATE user"),
     "driver SQL": (_driver_sql_each, "REPLACE team"),
     "text after a CTE": (_text_after_a_cte, "write"),
@@ -313,7 +332,19 @@ def _a_connection_each(session: Session) -> None:
             connection.execute(update(User).where(User.id == n).values(name="x"))
 
 
+def _flush_two_at_a_time_with_sql(session: Session) -> None:
+    """The ORM sends each row by itself then."""
+    session.add_all(User(name="x", bio="") for _ in range(3))
+    session.flush()
+    users = session.scalars(select(User)).all()
+    for pair in zip(users[::2], users[1::2], strict=False):
+        for user in pair:
+            user.bio = func.upper(User.name)
+        session.flush()
+
+
 DELIBERATE = [
+    _flush_two_at_a_time_with_sql,
     _a_connection_each,
     _add_all,
     _one_flush_of_many_statements,
@@ -339,6 +370,45 @@ DELIBERATE = [
 @pytest.mark.parametrize("work", DELIBERATE)
 def test_a_loop_with_a_reason_is_not(session: Session, work: Work) -> None:
     assert _run(session, work) == []
+
+
+@pytest.fixture(params=["create_savepoint", "conditional_savepoint", "a savepoint by default"])
+def rolled_back(request: pytest.FixtureRequest, engine: Engine) -> Iterator[Session]:
+    """A session of a test that undoes everything: its ``commit()`` ends a savepoint."""
+    given = request.param if request.param.endswith("_savepoint") else None
+    with engine.connect() as connection, connection.begin() as outer:
+        if given != "create_savepoint":
+            connection.begin_nested()
+        options = {} if given is None else {"join_transaction_mode": given}
+        with Session(connection, **options) as session:
+            yield session
+        outer.rollback()
+
+
+def _commit_each_update(session: Session) -> None:
+    for n in (1, 2, 3):
+        session.execute(update(User).where(User.id == n).values(name="x"))
+        session.commit()
+
+
+@pytest.mark.parametrize("work", [_commit_each, _commit_each_update, _update_each, _flush_each])
+def test_a_commit_for_each_in_a_test_that_is_rolled_back(rolled_back: Session, work: Work) -> None:
+    writes = [count for kind, _, count in _run(rolled_back, work) if kind == "write_loop"]
+    assert writes == [3]
+
+
+def _a_savepoint_and_a_commit_each(session: Session) -> None:
+    for n in (1, 2, 3):
+        with session.begin_nested():
+            session.execute(update(User).where(User.id == n).values(name="x"))
+        session.commit()
+
+
+@pytest.mark.parametrize("work", [_skip_the_bad_ones, _a_savepoint_and_a_commit_each])
+def test_a_savepoint_for_each_in_a_test_that_is_rolled_back(
+    rolled_back: Session, work: Work
+) -> None:
+    assert _run(rolled_back, work) == []
 
 
 PAIRS = "(VALUES (:a, :b), (:c, :d))"
@@ -429,6 +499,11 @@ def test_a_value_for_each_key_of_an_update() -> None:
         (update(User).where(User.id.in_(keys)).values(name="x"), None) for keys in ((1, 2), (3, 4))
     ]
     assert not writes_many_rows(plain)
+    merged = [
+        (update(User).where(User.id.in_(keys)).values(id=keys[0], team_id=keys[1]), None)
+        for keys in ((1, 2), (3, 4))
+    ]
+    assert not writes_many_rows(merged)
 
 
 def test_values_that_cannot_be_compared_are_not_several_rows() -> None:
@@ -440,6 +515,13 @@ def test_values_that_cannot_be_compared_are_not_several_rows() -> None:
 
     sql = "INSERT INTO t SELECT :a, x FROM (VALUES (1), (2)) AS v (x)"
     assert not writes_many_rows(_runs(sql, {"a": Undecided()}, {"a": Undecided()}))
+    sql = "DELETE FROM t WHERE a = :a AND b < :b"
+    assert differs_in_bounds(_runs(sql, {"a": 1, "b": 1}, {"a": 1, "b": 2}))
+    assert not differs_in_bounds(_runs(sql, {"a": 1, "b": 1}, {"a": 2, "b": 2}))
+    assert not differs_in_bounds(_runs("DELETE FROM t WHERE a = :a", {"a": 1}, {"a": 1}))
+    one_name = "UPDATE t SET b = 0 WHERE b > :a AND a = :a"
+    assert not differs_in_bounds(_runs(one_name, {"a": 1}, {"a": 2}))
+    assert not differs_in_bounds(_runs(sql, {"a": Undecided(), "b": 1}, {"a": Undecided(), "b": 2}))
 
 
 def test_a_flush_that_failed_does_not_hide_the_loop_after_it(session: Session) -> None:

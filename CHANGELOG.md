@@ -6,6 +6,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A `commit()` for each item was never reported in a test that is rolled back at the end**, when
+  the session has `join_transaction_mode="create_savepoint"`, as SQLAlchemy recommends. Suites with
+  `write_loop` on can see new findings from this.
+- **The same `UPDATE` for every item of a list**, as in `n = n + 1` for each order, passed for a
+  purge and is a `write_loop` now. So is an `UPDATE` for each pair of keys whose new values are
+  the same as the keys.
+- **Waiting with a list of pauses** is left alone: `for pause in (0.1, 0.5, 2)` with a
+  `time.sleep(pause)`.
+- **What is tried again after an error** is left alone under pytest, if it asks with the same
+  values. A run says so with the other repeats that look deliberate.
+- **Rows flushed a few at a time** are left alone when SQLAlchemy sends a statement for each of
+  them, as it does for `row.n = Item.n + 1`.
+- **A purge with the time in it** is left alone:
+  `while session.execute(delete(Log).where(Log.at < now())).rowcount`.
+- **The `fix:` line no longer drops a condition.** Where each item has a second value of its own,
+  such as a date, it does not name one column for `in_()` and `group_by()`. It also names a column
+  of an alias by its table, and does not add a `group_by()` to a window function.
+
 ## [0.17.0] - 2026-12-31
 
 ### Changed

@@ -29,6 +29,24 @@ from .conftest import User
 _numbers = itertools.count()
 
 WAITING = {
+    "a list of pauses": """
+        for pause in (0.001, 0.002, 0.003):
+            if session.scalar(QUESTION) == stop():
+                return
+            sleep(pause)
+    """,
+    "a list of pauses by number": """
+        pauses = [0.001, 0.002, 0.003]
+        for number in range(len(pauses)):
+            name = session.scalar(QUESTION)
+            if name == stop():
+                break
+            sleep(pauses[number] * 2)
+    """,
+    "a purge by the clock": """
+        while session.execute(delete(User).where(User.id < 90 + next(this.numbers))).rowcount:
+            pass
+    """,
     "the test of a while": """
         while session.scalar(QUESTION) != stop():
             pass
@@ -131,6 +149,18 @@ WAITING = {
 }
 
 ASKING_AGAIN = {
+    "for each item, with a pause": """
+        for item in KEYS[:3]:
+            name = session.scalar(QUESTION)
+            if name == "nobody":
+                continue
+            sleep(0.001)
+    """,
+    "for each pause, whatever the answer": """
+        for pause in (0.001, 0.002, 0.003):
+            session.scalar(QUESTION)
+            sleep(pause)
+    """,
     "once for each item": """
         for item in range(3), range(4), range(5):
             name = session.scalar(QUESTION)
@@ -332,8 +362,10 @@ from threading import Event
 from time import sleep
 from types import SimpleNamespace
 
-from sqlalchemy import literal, not_, or_, select, text, tuple_, update
-from tests.conftest import User
+from datetime import datetime
+
+from sqlalchemy import delete, func, literal, not_, or_, select, text, tuple_, update
+from tests.conftest import Team, User
 
 QUESTION = select(User.name).where(User.id == 1)
 KEYS = [1, 2, 3, 4, 5, 6]
@@ -365,6 +397,10 @@ def rename(session, name):
     session.execute(text(f"UPDATE user SET bio = 'x' WHERE id IN ({some})"), {"name": name})
 
 
+def rename_one(session, number):
+    return session.execute(update(User).where(User.id == number).values(name="x")).rowcount
+
+
 def before_id(number):
     return select(User.id).where(User.id <= number).order_by(User.id.desc()).limit(4)
 
@@ -378,6 +414,32 @@ asyncio = SimpleNamespace(wait=lambda tasks: None)
 
 def wait_for(result, seconds):
     return result
+
+
+class Lost(Exception):
+    pass
+
+
+_tries = itertools.count(1)
+
+
+def works_the_third_time():
+    if next(_tries) < 3:
+        raise Lost
+
+
+def again(function):
+    def run(*args):
+        for _attempt in range(5):
+            try:
+                return function(*args)
+            except Lost:
+                pass
+    return run
+
+
+def name_of(session, number):
+    return session.scalar(select(User.name).where(User.id == number))
 
 
 def _until(times):
@@ -641,6 +703,151 @@ NO_ROUNDS = {
     """,
 }
 
+RETRIES = {
+    "a number of attempts": """
+        for _attempt in range(5):
+            try:
+                session.scalar(QUESTION)
+                works_the_third_time()
+                return
+            except Lost:
+                session.rollback()
+    """,
+    "until it works": """
+        while True:
+            try:
+                session.scalar(QUESTION)
+                works_the_third_time()
+                break
+            except Lost:
+                session.rollback()
+    """,
+    "a decorator": """
+        @again
+        def ask():
+            session.scalar(QUESTION)
+            works_the_third_time()
+        ask()
+    """,
+    "two items by one helper": """
+        @again
+        def ask():
+            name_of(session, 1)
+            name_of(session, 2)
+            works_the_third_time()
+        ask()
+    """,
+    "a relationship": """
+        @again
+        def ask():
+            session.rollback()
+            session.get(User, 1).addresses
+            works_the_third_time()
+        ask()
+    """,
+    "a write": """
+        @again
+        def ask():
+            session.execute(update(User).where(User.id == 1).values(name="x"))
+            works_the_third_time()
+        ask()
+    """,
+    "a write with the time in it": """
+        @again
+        def ask():
+            at = func.strftime("%Y", literal(datetime.now()))
+            session.execute(update(User).where(User.id == 1).values(name=at))
+            works_the_third_time()
+        ask()
+    """,
+    "a flush": """
+        @again
+        def ask():
+            session.add(Team(name="x"))
+            session.flush()
+            works_the_third_time()
+        ask()
+    """,
+}
+
+# ``map()`` is a loop that the way to a query does not show.
+TRIED_FOR_EACH = {
+    "a query": (
+        "repeated_statement",
+        """
+        list(map(again(lambda number: name_of(session, number)), KEYS[:3]))
+        """,
+    ),
+    "a query, in a loop": (
+        "repeated_statement",
+        """
+        for _item in KEYS[:3]:
+            again(lambda: session.scalar(QUESTION))()
+        """,
+    ),
+    "a relationship": (
+        "lazy_load",
+        """
+        list(map(again(lambda user: user.addresses), session.scalars(select(User)).all()))
+        """,
+    ),
+    "a write": (
+        "write_loop",
+        """
+        @again
+        def rename(number):
+            session.execute(update(User).where(User.id == number).values(name="x"))
+        list(map(rename, KEYS[:3]))
+        """,
+    ),
+    "a flush": (
+        "write_loop",
+        """
+        @again
+        def add(number):
+            session.add(Team(name=f"team {number}"))
+            session.flush()
+        list(map(add, KEYS[:3]))
+        """,
+    ),
+}
+
+WRITES_FOR_EACH = {
+    "until one is not there": """
+        for at in range(3):
+            number = KEYS[at]
+            if rename_one(session, number) != 1:
+                raise LookupError(number)
+    """,
+    "a few tries for each, by map()": """
+        def save(number):
+            for _ in range(5):
+                if rename_one(session, number):
+                    return
+        list(map(save, KEYS[:3]))
+    """,
+    "a few tries for each, in one function": """
+        for number in KEYS[:3]:
+            for _ in range(5):
+                if rename_one(session, number):
+                    break
+    """,
+    "the same one": """
+        for _number in KEYS[:3]:
+            session.execute(update(Team).values(name=Team.name + "!"))
+    """,
+    "up to another value": """
+        for number in KEYS[:3]:
+            session.execute(delete(User).where(User.id < number))
+    """,
+    "up to a value of a list that gets empty": """
+        limits = [3, 2, 1]
+        while limits:
+            if not session.execute(delete(User).where(User.id > limits.pop())).rowcount:
+                break
+    """,
+}
+
 Findings = Callable[[str], list[Finding]]
 
 
@@ -735,6 +942,29 @@ def test_a_loop_that_sleeps_between_its_rounds(said_about: Findings, body: str) 
 @pytest.mark.parametrize("body", NO_ROUNDS.values(), ids=NO_ROUNDS)
 def test_a_pause_is_not_always_a_round(said_about: Findings, body: str) -> None:
     assert [finding.kind for finding in said_about(body)] == ["repeated_statement"]
+
+
+@pytest.mark.parametrize("said_about", [True], indirect=True)
+@pytest.mark.parametrize("body", RETRIES.values(), ids=RETRIES)
+def test_what_is_tried_again_after_an_error(said_about: Findings, body: str) -> None:
+    assert said_about(body) == []
+
+
+@pytest.mark.parametrize("said_about", [True], indirect=True)
+@pytest.mark.parametrize(("kind", "body"), TRIED_FOR_EACH.values(), ids=TRIED_FOR_EACH)
+def test_what_tries_again_for_each_item(said_about: Findings, kind: str, body: str) -> None:
+    assert [finding.kind for finding in said_about(body)] == [kind]
+
+
+@pytest.mark.parametrize("said_about", [False], indirect=True)
+def test_outside_of_a_test_no_retry_is_known(said_about: Findings) -> None:
+    found = said_about(RETRIES["a number of attempts"])
+    assert [finding.kind for finding in found] == ["repeated_statement"]
+
+
+@pytest.mark.parametrize("body", WRITES_FOR_EACH.values(), ids=WRITES_FOR_EACH)
+def test_a_write_for_each_item_is_no_purge(said_about: Findings, body: str) -> None:
+    assert [finding.kind for finding in said_about(body)] == ["write_loop"]
 
 
 def test_pages_without_a_source_stay_pages(session: Session) -> None:

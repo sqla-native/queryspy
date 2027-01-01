@@ -181,6 +181,9 @@ class QueryRecord:
     savepoint: tuple[int, Any] | None = None
     """Which savepoint a write ran in, if it ran in one."""
 
+    sent_by_flush: dict[str, int] | None = field(default=None, repr=False, compare=False)
+    """How often the flush that wrote this sent each statement, if one did."""
+
     @property
     def ignored(self) -> bool:
         return bool(self.ignores)
@@ -623,6 +626,7 @@ def _on_write(conn: Connection, statement: Any, parameters: Any, *, many: bool) 
             parameters,
         ),
         savepoint=_writes.open_savepoint(conn),
+        sent_by_flush=_writes.sent_by_flush(),
     )
     for recorder in listeners:
         recorder.write_records.append(record)
@@ -827,6 +831,7 @@ def _uninstall_calls() -> None:
 
 _LISTENERS: tuple[tuple[Any, str, Any], ...] = (
     (Session, "do_orm_execute", _on_orm_execute),
+    (Session, "after_begin", _writes.on_session_begin),
     (Session, "before_flush", _writes.on_before_flush),
     (Session, "after_flush", _on_flush),
     (Session, "after_flush", _writes.on_flush_end),

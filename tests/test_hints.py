@@ -8,7 +8,7 @@ from typing import ClassVar
 import pytest
 from sqlalchemy import ForeignKey, create_engine, exists, func, insert, literal, select, text
 from sqlalchemy.dialects.sqlite import insert as upsert
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column
 from sqlalchemy.pool import StaticPool
 
 from queryspy import record
@@ -54,6 +54,54 @@ ADVICE: dict[str, tuple[Work, str]] = {
         ],
         "fetch the rows in one statement - e.g. select(...).where(user_id.in_(ids)) - "
         "instead of one query per item",
+    ),
+    "by a column of an alias": (
+        lambda session: [
+            session.scalars(select(other).where(other.user_id == n)).all()
+            for other in [aliased(Address)]
+            for n in IDS
+        ],
+        "fetch Address in one statement - e.g. select(...).where(address.user_id.in_(ids)) - "
+        "instead of one query per item",
+    ),
+    "by a column of a subquery without a name": (
+        lambda session: [
+            session.execute(select(counts).where(counts.c.user_id == n)).all()
+            for counts in [select(Address.user_id).distinct().subquery()]
+            for n in IDS
+        ],
+        "fetch Address in one statement - e.g. select(...).where(user_id.in_(ids)) - "
+        "instead of one query per item",
+    ),
+    "a running total of each": (
+        lambda session: [
+            session.execute(
+                text("SELECT count(*) OVER (ORDER BY id) FROM address WHERE user_id = :n"),
+                {"n": n},
+            ).all()
+            for n in IDS
+        ],
+        "fetch the rows in one statement - e.g. select(...).where(user_id.in_(ids)) - "
+        "instead of one query per item",
+    ),
+    "a count since a moment of its own": (
+        lambda session: [
+            session.scalar(
+                select(func.count(Address.id)).where(Address.user_id == n, Address.id > 9 - n)
+            )
+            for n in IDS
+        ],
+        "ask for all of them in one query, as one func.count(...).filter(...) for each",
+    ),
+    "a count since a moment of its own, in text": (
+        lambda session: [
+            session.scalar(
+                text("SELECT count(*) FROM address WHERE user_id = :n AND id > :last"),
+                {"n": n, "last": 9 - n},
+            )
+            for n in IDS
+        ],
+        "ask for all of them in one query, as one func.count(...).filter(...) for each",
     ),
     "by one of two columns": (
         lambda session: [

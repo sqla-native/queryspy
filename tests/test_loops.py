@@ -9,7 +9,7 @@ from contextlib import nullcontext, suppress
 
 import pytest
 
-from queryspy._loops import is_in_loop
+from queryspy._loops import is_in_loop, starts_again_after_an_error
 
 
 def _here() -> bool:
@@ -319,6 +319,44 @@ async def test_an_except_in_a_retry_of_a_coroutine() -> None:
         except KeyError:
             continue
     assert outside == [False] * 4
+
+
+def _tried() -> bool:
+    """Whether the line that calls this runs again if something is raised, and only then."""
+    frame = sys._getframe(1)
+    return starts_again_after_an_error(frame.f_code, frame.f_lasti)
+
+
+def test_what_is_tried_again_after_an_error() -> None:
+    tried = []
+    for _attempt in range(5):
+        try:
+            tried.append(_tried())
+            if len(tried) == 2:
+                tried.append(_tried())
+                break
+            raise ValueError
+        except ValueError:
+            continue
+    assert tried == [True] * 3
+
+
+def test_what_is_tried_once_or_for_each_item() -> None:
+    tried = [_tried()]
+    for value in ("1", "x"):
+        try:
+            tried.append(_tried())
+            int(value)
+        except ValueError:
+            continue
+        tried.append(_tried())
+    try:
+        tried.append(_tried())
+        int("x")
+    except ValueError:
+        tried.append(_tried())
+    tried.append(_tried())
+    assert tried == [False] * len(tried)
 
 
 def test_without_what_python_does_not_document(monkeypatch: pytest.MonkeyPatch) -> None:

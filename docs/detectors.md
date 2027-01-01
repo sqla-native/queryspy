@@ -193,7 +193,8 @@ for order in orders:
 The same goes for `session.refresh(job)` until `job.state` changes, and for a queue that is
 read until nothing is left. The answer may get another name on the way, as in `jobs =
 result.scalars().all()` and then `if not jobs: break`. The values have to be the same every time, and the loop has to be
-a `while` or a number of attempts, such as `for attempt in range(5)`. Going over a list by number
+a `while`, a number of attempts such as `for attempt in range(5)`, or a list of pauses, as in
+`for pause in (0.1, 0.5, 2)` with a `time.sleep(pause)`. Going over a list by number
 with `range(len(orders))`, or by taking items out of it until it is empty, is a loop over items.
 Where the source cannot
 be read, the repeat is reported.
@@ -210,6 +211,20 @@ while not stopping:
 
 A `for` loop with a pause goes over items and is still reported, and so is a `for` loop inside
 of a round. `sleep(0)` only lets other tasks run, so it does not count.
+
+What is tried again after an error is left alone as well, in a loop or in a decorator:
+
+```python
+for attempt in range(3):
+    try:
+        return session.scalars(next_job).one()  # not reported
+    except OperationalError:
+        session.rollback()
+```
+
+It has to ask with the same values again. A retry for each item of a list is still reported, and
+so are the retries of a library such as tenacity, whose loop is in its own code. The way to the
+query says what is a retry, so this is known under pytest only.
 
 ## Turning the others on
 
@@ -256,7 +271,19 @@ into. These loops have a reason and are left alone:
   `VALUES`, arrays in `unnest()`, an `UPDATE` for each chunk of a long list, or with a `CASE`
   that has a value for each key
 - a savepoint per row, so that a bad row can be skipped
-- the same `UPDATE` or `DELETE` with the same values, run until nothing is left
+- the same `UPDATE` or `DELETE` with the same values, run until nothing is left, or with a time
+  that moves on, as in `while session.execute(delete(...).where(Log.at < now())).rowcount`. The
+  same `UPDATE` for every item of a list is reported
+- a write that is tried again after an error, with the same values or another `datetime`
+
+A test that is rolled back at the end often gives its session
+`join_transaction_mode="create_savepoint"`, where each `commit()` ends a savepoint. Those do not
+count as a savepoint per row, so a `commit()` per item is reported there too. To skip a bad row,
+open the savepoint with `session.begin_nested()`.
+
+An `UPDATE` with a version column that is tried until its `rowcount` says that it worked is
+reported, when a test makes it fail at first. It looks like a loop over items that stops at the
+first one that is not there. Put it in an [`ignore()`](pytest.md#ignoring-a-block).
 
 It is off by default because a test often creates its rows one at a time.
 

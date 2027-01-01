@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import threading
+import time
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -370,3 +371,57 @@ def asked_again_for_each_one_left(session: Session) -> None:
         genre = session.scalar(select(Genre.name).order_by(Genre.id).limit(1))
         if genre is None:
             raise LookupError(number)
+
+
+@silent
+def asked_after_longer_and_longer_pauses(session: Session) -> int:
+    """A few tries with a pause after each, until something is sold."""
+    sold = select(func.count(Ticket.id)).where(Ticket.price < 0)
+    for pause in (0.001, 0.002, 0.003):
+        if session.scalar(sold):
+            break
+        time.sleep(pause)
+    return 0
+
+
+@found(repeated_statement="SELECT count(ticket.id)")
+def asked_for_each_stall_with_a_pause(session: Session) -> list[str]:
+    """The pause is there to go slowly, and the answer is the same for every stall."""
+    names = []
+    for stall in session.scalars(select(Stall)).all():
+        if session.scalar(select(func.count(Ticket.id))) == 0:
+            continue
+        names.append(stall.name)
+        time.sleep(0.001)
+    return names
+
+
+class _LostTheRace(Exception):
+    pass
+
+
+@silent
+def tried_again_after_an_error(session: Session) -> Any:
+    for attempt in range(5):
+        try:
+            order = session.scalars(select(Order).where(Order.id == 1)).one()
+            if attempt < 2:
+                raise _LostTheRace
+            return order
+        except _LostTheRace:
+            session.rollback()
+    return None
+
+
+def _tried_twice(session: Session, number: int) -> Any:
+    for _attempt in range(2):
+        try:
+            return session.scalars(select(Product).where(Product.id == number)).one()
+        except _LostTheRace:
+            session.rollback()
+    return None
+
+
+@found(repeated_statement="FROM product WHERE product.id = :")
+def tried_again_for_each_product(session: Session) -> Any:
+    return [_tried_twice(session, number) for number in (1, 2, 3)]

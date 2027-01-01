@@ -26,7 +26,7 @@ from functools import lru_cache
 from itertools import chain, pairwise
 from types import CodeType
 
-__all__ = ["is_in_loop"]
+__all__ = ["is_in_loop", "starts_again_after_an_error"]
 
 _JUMPS = frozenset((*dis.hasjrel, *dis.hasjabs))
 
@@ -95,8 +95,9 @@ def _jumps_back(instruction: dis.Instruction) -> bool:
 
 
 @lru_cache(maxsize=1024)
-def _repeated(code: CodeType) -> frozenset[int]:
-    """Every offset of ``code`` that is inside a loop."""
+def _repeated(code: CodeType) -> tuple[frozenset[int], frozenset[int]]:
+    """Every offset of ``code`` that is inside a loop, and every other one that a loop
+    comes back to when something is raised."""
     instructions = list(dis.get_instructions(code))
     before = _way_back(instructions)
     raised = _raised_from(code, instructions)
@@ -106,22 +107,34 @@ def _repeated(code: CodeType) -> frozenset[int]:
             before[instruction.offset].extend(raised[instruction.offset])
     first = instructions[0].offset
     found: set[int] = set()
+    with_errors: set[int] = set()
     for instruction in filter(_jumps_back, instructions):
         start, end = instruction.argval, instruction.offset
         passed = _leading_to(end, start, before, raised)
         if start in passed and first not in passed:
             found |= {start} | _leading_to(end, start, before)
+            with_errors |= passed
     # A frame that is making a call can point past the instruction, at the room
     # the interpreter keeps after it, so an instruction reaches up to the next.
     ends = [following.offset for following in instructions[1:]]
-    return frozenset(
-        offset
-        for instruction, end in zip(instructions, [*ends, len(code.co_code)], strict=True)
-        if instruction.offset in found
-        for offset in range(instruction.offset, end)
-    )
+    places = list(zip(instructions, [*ends, len(code.co_code)], strict=True))
+
+    def reached(wanted: set[int]) -> frozenset[int]:
+        return frozenset(
+            offset
+            for instruction, end in places
+            if instruction.offset in wanted
+            for offset in range(instruction.offset, end)
+        )
+
+    return reached(found), reached(with_errors - found)
 
 
 def is_in_loop(code: CodeType, offset: int) -> bool:
     """Whether the instruction at ``offset`` runs again before ``code`` returns."""
-    return offset in _repeated(code)
+    return offset in _repeated(code)[0]
+
+
+def starts_again_after_an_error(code: CodeType, offset: int) -> bool:
+    """Whether the instruction at ``offset`` is in no loop, but runs again if it raises."""
+    return offset in _repeated(code)[1]

@@ -62,7 +62,7 @@ def _column_hint(finding: Finding) -> str:
 
 _NO_QUOTES = str.maketrans("", "", '"`')
 _AGGREGATE = re.compile(
-    r"SELECT (?:\w+\()*(count|sum|min|max|avg)\((?!.* GROUP BY )", re.IGNORECASE
+    r"SELECT (?:\w+\()*(count|sum|min|max|avg)\((?!.* (?:GROUP BY|OVER) )", re.IGNORECASE
 )
 _EXISTS = re.compile(r"SELECT \(?EXISTS\b", re.IGNORECASE)
 _FIRST_FEW = re.compile(r" ORDER BY .* (?:LIMIT|FETCH FIRST)\b", re.IGNORECASE)
