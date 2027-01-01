@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The packages no longer hold two backup files and a cache of the test run. Nothing used them.
+
 ## [0.18.0] - 2027-01-01
 
 ### Fixed

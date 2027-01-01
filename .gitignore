@@ -21,3 +21,6 @@ ci-data/
 .plan/
 .complexipy_cache/
 site/
+.hypothesis/
+*.orig
+*.rej
