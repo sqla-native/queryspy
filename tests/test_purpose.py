@@ -365,7 +365,8 @@ from types import SimpleNamespace
 
 from datetime import datetime
 
-from sqlalchemy import bindparam, delete, func, literal, not_, or_, select, text, tuple_, update
+from sqlalchemy import String, bindparam, delete, func, literal, not_, or_, select, text
+from sqlalchemy import tuple_, update
 from tests.conftest import Team, User
 
 QUESTION = select(User.name).where(User.id == 1)
@@ -525,6 +526,34 @@ IN_TEXT_AFTER_EACH = {
             given = {"name": name}
             session.execute(text(TEXT), given).all()
     """,
+    "by a dict with a name and a type": """
+        for name in NAMES:
+            given: dict[str, object] = {"name": name}
+            session.execute(text(TEXT), given).all()
+    """,
+    "by a dict that is filled": """
+        given = {}
+        for name in NAMES:
+            given["name"] = name
+            session.execute(text(TEXT), given).all()
+    """,
+    "by a dict that is added to another": """
+        for name in NAMES:
+            session.execute(text(TEXT), {} | {"name": name}).all()
+    """,
+    "by a dict that gets a name on the way": """
+        for name in NAMES:
+            session.execute(text(TEXT), (given := {"name": name})).all()
+            assert given
+    """,
+    "by a parameter with a value": """
+        for name in NAMES:
+            session.execute(text(TEXT).bindparams(bindparam("name", name, type_=String))).all()
+    """,
+    "by a parameter with a value by name": """
+        for name in NAMES:
+            session.execute(text(TEXT).bindparams(bindparam("name", value=name))).all()
+    """,
     "by a dict for a keyword": """
         for name in NAMES:
             session.execute(text(TEXT), params={"name": name}).all()
@@ -582,6 +611,20 @@ PAGES = {
             last = max(session.scalars(text(TEXT), {"name": last}).all(), default="v")
             seen.append({"item": name})
             log = {"item": name}
+    """,
+    "in text, with a dict that is filled with the last one": """
+        given, seen = {"name": ""}, {}
+        for name in NAMES:
+            rows = session.scalars(text(TEXT), given).all()
+            given["name"] = max(rows, default="v")
+            seen["item"] = name
+    """,
+    "in text, with a parameter that has no value yet": """
+        last = ""
+        for name in NAMES:
+            page = text(TEXT).bindparams(bindparam("name", type_=String))
+            last = max(session.scalars(page, {"name": last}).all(), default="v")
+            assert name
     """,
     "in text, with the values from somewhere else": """
         last = ""

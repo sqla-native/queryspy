@@ -371,26 +371,45 @@ def goes_over_items(group: list[QueryRecord]) -> bool:
     return all(loop is not None and _over_items(loop) for loop in map(_loop_around, group))
 
 
-def _pairs(node: Any) -> list[tuple[Any, ast.AST]]:
-    """The names and the values of ``{"name": name}``."""
-    if not isinstance(node, ast.Dict):
-        return []
-    return [
-        (getattr(key, "value", None), of) for key, of in zip(node.keys, node.values, strict=True)
-    ]
+_Pairs = Iterator[tuple[Any, Any]]
 
 
-def _given(loop: Any) -> Iterator[tuple[Any, ast.AST]]:
-    """What a loop gives to the calls in it by name: in ``execute(query, {"name": name})``,
-    with a name for the dict as well, and in ``query.bindparams(name=name)``."""
+def _pairs(node: Any) -> _Pairs:
+    """The names and the values of ``{"name": name}``, also in ``base | {"name": name}``."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        yield from _pairs(node.left)
+        yield from _pairs(node.right)
+    elif isinstance(node, ast.NamedExpr):
+        yield from _pairs(node.value)
+    elif isinstance(node, ast.Dict):
+        for key, value in zip(node.keys, node.values, strict=True):
+            yield getattr(key, "value", None), value
+
+
+def _given_to_a_call(call: ast.Call) -> _Pairs:
+    """Those of ``execute(query, {"name": name})``, ``query.bindparams(name=name)`` and
+    ``bindparam("name", name)``."""
+    keywords = [(keyword.arg, keyword.value) for keyword in call.keywords]
+    for part in (*call.args, *(value for _, value in keywords)):
+        yield from _pairs(part)
+    if _called(call) in _GIVERS:
+        yield from keywords
+    elif _called(call) == "bindparam" and call.args:
+        values = [*call.args[1:2], *(value for name, value in keywords if name == "value")]
+        yield from ((getattr(call.args[0], "value", None), value) for value in values)
+
+
+def _given(loop: Any) -> _Pairs:
+    """What a loop gives to the calls in it by name, at once or by a dict that it fills."""
     for node in _own(loop):
         if isinstance(node, ast.Call):
-            for part in (*node.args, *(keyword.value for keyword in node.keywords)):
-                yield from _pairs(part)
-            if _called(node) in _GIVERS:
-                yield from ((keyword.arg, keyword.value) for keyword in node.keywords)
-        elif isinstance(node, ast.Assign):
+            yield from _given_to_a_call(node)
+        elif isinstance(node, ast.Assign | ast.AnnAssign):
             yield from _pairs(node.value)
+            for target in getattr(node, "targets", ()):
+                if isinstance(target, ast.Subscript):
+                    # ``given["name"] = name``
+                    yield getattr(target.slice, "value", None), node.value
 
 
 def _starts_from_an_item(loop: _Loop, names: set[str]) -> bool:

@@ -372,6 +372,16 @@ def test_a_loop_with_a_reason_is_not(session: Session, work: Work) -> None:
     assert _run(session, work) == []
 
 
+def test_one_dict_that_is_filled_again_for_each_row(session: Session) -> None:
+    """What counts is what was in it when each statement ran."""
+    given, left = {"id": 0}, iter((1, 2, 3))
+    with record(kinds="write_loop") as spy:
+        while (number := next(left, None)) is not None:
+            given["id"] = number
+            session.execute(text("UPDATE user SET bio = 'x' WHERE id = :id"), given)
+    assert _found(spy) == [("write_loop", "UPDATE user", 3)]
+
+
 @pytest.fixture(params=["create_savepoint", "conditional_savepoint", "a savepoint by default"])
 def rolled_back(request: pytest.FixtureRequest, engine: Engine) -> Iterator[Session]:
     """A session of a test that undoes everything: its ``commit()`` ends a savepoint."""

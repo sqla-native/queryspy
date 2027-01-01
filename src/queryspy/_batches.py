@@ -258,6 +258,13 @@ class _Bound(NamedTuple):
     way: int
 
 
+def _is_same(column: str, other: str) -> bool:
+    """Whether two names in a text can be one column. ``e.day`` and ``day`` can, and ``e.id``
+    and ``o.id`` can not."""
+    one, two = (re.sub(r"[`\"]", "", name).lower().split(".")[::-1] for name in (column, other))
+    return all(a == b for a, b in zip(one, two, strict=False))
+
+
 def _bounds_of_text(sql: str) -> tuple[list[_Bound], bool, set[str]]:
     """The bounds in the text, each with its way as in ``_ways``, whether they are one
     position in an order of several columns, and those that say whose rows are wanted too."""
@@ -274,9 +281,13 @@ def _bounds_of_text(sql: str) -> tuple[list[_Bound], bool, set[str]]:
             found.append(_Bound(match.start(), match["bounds"], way))
     # ``id > :id AND owner = :id`` has one name for two things.
     names = {bound.value for bound in found if bound.value[0] == ":"}
-    by_order = set(_ORDERED.findall(sql))
-    compared = _COMPARED.findall(sql)
-    keys = {name for column, name in compared if name in names and (column, name) not in by_order}
+    by_order = _ORDERED.findall(sql)
+    keys = {
+        name
+        for column, name in _COMPARED.findall(sql)
+        if name in names
+        and not any(name == value and _is_same(column, other) for other, value in by_order)
+    }
     for match in _EQUAL.finditer(sql):
         if match[1] in names:
             after_a_row = True
