@@ -36,7 +36,6 @@ __all__ = [
     "splits_a_list",
     "starts_from_each_item",
     "tries_again",
-    "tries_until_it_works",
     "waits_for_an_answer",
 ]
 
@@ -248,35 +247,6 @@ def waits_for_an_answer(group: list[QueryRecord]) -> bool:
     """Whether the loop around these runs of one query goes on or stops by what it
     answers: it polls for a change, or takes the next one until nothing is left."""
     return all(loop is not None and _waits(loop) for loop in map(_loop_around, group))
-
-
-def _is_the_only_loop(loop: _Loop, record: QueryRecord) -> bool:
-    path = () if record.step is None else record.step.path
-    around = [
-        node
-        for node in _own(loop.function)
-        if isinstance(node, _LOOPS) and _covers(node, loop.line)
-    ]
-    return len(around) == sum(is_in_loop(code, offset) for code, offset in path) == 1
-
-
-def _tries_until_it_works(loop: _Loop) -> bool:
-    node = loop.node
-    if not (isinstance(node, ast.For) and _is_attempts(node.iter) and _waits(loop)):
-        return False
-    sent = [part for part in _own(node) if isinstance(part, ast.stmt) and _covers(part, loop.line)]
-    number = _variables(node.target)
-    return all(number.isdisjoint(_variables(innermost)) for innermost in sent[-1:])
-
-
-def tries_until_it_works(group: list[QueryRecord]) -> bool:
-    """Whether one write is tried a number of times, until its answer says that it worked:
-    ``UPDATE ... WHERE version = :seen``. Each try can be for another row, but a number that
-    is a part of the write counts items, and so does any other loop on the way."""
-    return all(
-        loop is not None and _tries_until_it_works(loop) and _is_the_only_loop(loop, record)
-        for loop, record in ((_loop_around(record), record) for record in group)
-    )
 
 
 def tries_again(group: list[QueryRecord], same: Callable[[list[QueryRecord]], bool]) -> bool:

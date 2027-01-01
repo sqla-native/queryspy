@@ -397,9 +397,8 @@ def rename(session, name):
     session.execute(text(f"UPDATE user SET bio = 'x' WHERE id IN ({some})"), {"name": name})
 
 
-def rename_one(session, number, old):
-    changed = update(User).where(User.id == number, User.name == old)
-    return session.execute(changed.values(bio="x")).rowcount
+def rename_one(session, number):
+    return session.execute(update(User).where(User.id == number).values(name="x")).rowcount
 
 
 def before_id(number):
@@ -704,24 +703,6 @@ NO_ROUNDS = {
     """,
 }
 
-UNTIL_IT_WORKS = {
-    "a lock that somebody else can take first": """
-        for _ in range(4):
-            number = next(this.numbers)
-            mine = update(User).where(User.id == number, User.name == stop())
-            if session.execute(mine.values(name="mine")).rowcount:
-                return
-    """,
-    "with a pause that gets longer": """
-        for attempt in range(3):
-            number = next(this.numbers)
-            taken = rename_one(session, number, "nobody")
-            if taken:
-                break
-            sleep(0.001 * attempt)
-    """,
-}
-
 RETRIES = {
     "a number of attempts": """
         for _attempt in range(5):
@@ -832,33 +813,24 @@ TRIED_FOR_EACH = {
 }
 
 WRITES_FOR_EACH = {
-    "tried a few times for each item": """
-        def reserve(number):
-            for _ in range(3):
-                if rename_one(session, number, f"u{number - 1}"):
+    "until one is not there": """
+        for at in range(3):
+            number = KEYS[at]
+            if rename_one(session, number) != 1:
+                raise LookupError(number)
+    """,
+    "a few tries for each, by map()": """
+        def save(number):
+            for _ in range(5):
+                if rename_one(session, number):
                     return
-        for number in KEYS[:3]:
-            reserve(number)
+        list(map(save, KEYS[:3]))
     """,
-    "tried a few times for each item, in one function": """
+    "a few tries for each, in one function": """
         for number in KEYS[:3]:
-            for _ in range(3):
-                if rename_one(session, number, f"u{number - 1}"):
+            for _ in range(5):
+                if rename_one(session, number):
                     break
-    """,
-    "by number, until one is not there": """
-        for number in range(1, 9):
-            if not session.execute(update(User).where(User.id == number).values(bio="x")).rowcount:
-                break
-    """,
-    "by number, whatever it did": """
-        for _ in range(3):
-            rename_one(session, next(this.numbers), "x")
-    """,
-    "of a list, until one is not there": """
-        for number in KEYS:
-            if not rename_one(session, number, "u0"):
-                break
     """,
     "the same one": """
         for _number in KEYS[:3]:
@@ -970,12 +942,6 @@ def test_a_loop_that_sleeps_between_its_rounds(said_about: Findings, body: str) 
 @pytest.mark.parametrize("body", NO_ROUNDS.values(), ids=NO_ROUNDS)
 def test_a_pause_is_not_always_a_round(said_about: Findings, body: str) -> None:
     assert [finding.kind for finding in said_about(body)] == ["repeated_statement"]
-
-
-@pytest.mark.parametrize("said_about", [True], indirect=True)
-@pytest.mark.parametrize("body", UNTIL_IT_WORKS.values(), ids=UNTIL_IT_WORKS)
-def test_a_write_tried_until_it_works(said_about: Findings, body: str) -> None:
-    assert said_about(body) == []
 
 
 @pytest.mark.parametrize("said_about", [True], indirect=True)

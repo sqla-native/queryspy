@@ -274,12 +274,16 @@ into. These loops have a reason and are left alone:
 - the same `UPDATE` or `DELETE` with the same values, run until nothing is left, or with a time
   that moves on, as in `while session.execute(delete(...).where(Log.at < now())).rowcount`. The
   same `UPDATE` for every item of a list is reported
-- a write that is tried again after an error, with the same values or another `datetime`, or
-  tried a number of times until its `rowcount` says that it worked, as with a version column
+- a write that is tried again after an error, with the same values or another `datetime`
 
 A test that is rolled back at the end often gives its session
 `join_transaction_mode="create_savepoint"`, where each `commit()` ends a savepoint. Those do not
-count as a savepoint per row, so a `commit()` per item is reported there too.
+count as a savepoint per row, so a `commit()` per item is reported there too. To skip a bad row,
+open the savepoint with `session.begin_nested()`.
+
+An `UPDATE` with a version column that is tried until its `rowcount` says that it worked is
+reported, when a test makes it fail at first. It looks like a loop over items that stops at the
+first one that is not there. Put it in an [`ignore()`](pytest.md#ignoring-a-block).
 
 It is off by default because a test often creates its rows one at a time.
 

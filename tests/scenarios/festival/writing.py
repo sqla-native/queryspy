@@ -313,15 +313,3 @@ def purged_up_to_a_moment_that_moves(session: Session) -> None:
     last = 1_000
     while session.execute(delete(Ticket).where(Ticket.id < last)).rowcount:
         last += 1
-
-
-@silent
-def changed_if_nobody_else_did(session: Session) -> bool:
-    """Somebody else can be faster, so there are three tries, each for what is there now."""
-    for attempt in range(3):
-        amount = session.scalar(select(PRODUCTS.c.amount).where(PRODUCTS.c.id == 1))
-        seen = amount if attempt else -1
-        unchanged = update(PRODUCTS).where(PRODUCTS.c.id == 1, PRODUCTS.c.amount == seen)
-        if session.execute(unchanged.values(amount=7)).rowcount:
-            return True
-    return False
