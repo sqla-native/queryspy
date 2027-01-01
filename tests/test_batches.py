@@ -545,6 +545,46 @@ def test_text_given_its_values_when_it_runs(many: Session) -> None:
             assert spy.findings() == []
 
 
+_IDS = bindparam("ids", expanding=True)
+_BY_KEYS = text("SELECT id FROM user WHERE id IN :ids").bindparams(_IDS)
+
+ONE_LIST: dict[str, Callable[[list[int]], tuple[Any, ...]]] = {
+    "given to text": lambda keys: (_BY_KEYS, {"ids": keys}),
+    "given to an expression": lambda keys: (
+        select(User.id).where(User.id.in_(_IDS)),
+        {"ids": keys},
+    ),
+    "bound to text": lambda keys: (_BY_KEYS.bindparams(ids=keys),),
+    "bound to text, next to another value": lambda keys: (
+        text("SELECT id FROM user WHERE id IN :ids AND bio = :bio").bindparams(_IDS, ids=keys),
+        {"bio": ""},
+    ),
+    "in an expression": lambda keys: (select(User.id).where(User.id.in_(keys)),),
+}
+
+
+@pytest.mark.parametrize("on_a_connection", [False, True])
+@pytest.mark.parametrize("query", ONE_LIST.values(), ids=ONE_LIST)
+def test_one_list_that_is_filled_again_for_each_query(
+    many: Session, query: Callable[[list[int]], tuple[Any, ...]], on_a_connection: bool
+) -> None:
+    """What counts is what was in it when each query ran."""
+    execute = many.connection().execute if on_a_connection else many.execute
+
+    def found(size: int) -> list[int]:
+        keys: list[int] = []
+        with record() as spy:
+            for key in range(1, 101):
+                keys.append(key)
+                if len(keys) == size:
+                    assert len(execute(*query(keys)).all()) == size
+                    keys.clear()
+        return [finding.count for finding in spy.findings()]
+
+    assert found(50) == []
+    assert found(2) == [50]
+
+
 def _by_the_driver(many: Session, statements: Sequence[tuple[Any, ...]]) -> list[int]:
     with record() as spy:
         for statement in statements:
