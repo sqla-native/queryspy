@@ -57,6 +57,9 @@ _WRITE = re.compile(
     re.IGNORECASE,
 )
 
+# ``WITH old AS (DELETE ... RETURNING *) INSERT ...`` moves rows, until none is left.
+_MOVES = re.compile(r"\bAS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(\s*DELETE\b", re.IGNORECASE)
+
 _QUOTES = re.compile(r"[`\"\[\]]")
 
 _numbers = count(1)
@@ -213,9 +216,11 @@ def _in_savepoints_of_their_own(group: list[QueryRecord]) -> bool:
 
 def _until_nothing_is_left(group: list[QueryRecord]) -> bool:
     """The same ``UPDATE`` or ``DELETE`` with the same values: a purge in steps.
-    An ``INSERT`` adds a row every time, whatever its values."""
+    An ``INSERT`` adds a row every time, whatever its values, unless it takes
+    the row out of another table."""
     sql = group[0].sql
-    if describe(sql).startswith("INSERT") or write_after_ctes(sql) == "INSERT":
+    adds = describe(sql).startswith("INSERT") or write_after_ctes(sql) == "INSERT"
+    if adds and not _MOVES.search(sql):
         return False
     if _all_the_same(map(_values, group)):
         # The same again for every item of a list does not end when nothing is left.

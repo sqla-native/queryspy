@@ -637,3 +637,57 @@ def test_a_write_without_an_application_frame_is_not_reported(
     monkeypatch.setattr("queryspy._recorder.capture_app_frame", lambda: None)
     with Session(engine) as session:
         assert _run(session, _update_each) == []
+
+
+MOVE = (
+    "WITH old AS (DELETE FROM address {which} RETURNING id) "
+    "INSERT INTO team (id) SELECT id FROM old"
+)
+COUNT = (
+    "WITH n AS (UPDATE team SET id = id + 1 RETURNING id) INSERT INTO user (id) SELECT id FROM n"
+)
+
+
+@pytest.fixture
+def elsewhere(engine: Engine) -> Iterator[Session]:
+    """A database that takes what SQLite does not, such as a CTE that writes."""
+
+    def answer(*_: object) -> tuple[str, tuple[()]]:
+        return "SELECT 1", ()
+
+    with Session(engine) as session:
+        session.connection()
+        event.listen(engine, "before_cursor_execute", answer, retval=True)
+        yield session
+        event.remove(engine, "before_cursor_execute", answer)
+
+
+@pytest.mark.parametrize("name", ["old AS", "old AS MATERIALIZED", "old as not materialized"])
+def test_rows_moved_in_steps(elsewhere: Session, name: str) -> None:
+    def work(session: Session) -> None:
+        move = MOVE.format(which="WHERE id IN (SELECT id FROM address LIMIT 2)")
+        for _ in range(3):
+            session.execute(text(move.replace("old AS", name, 1)))
+
+    assert _run(elsewhere, work) == []
+
+
+def _move_each(session: Session) -> None:
+    for n in (1, 2, 3):
+        session.execute(text(MOVE.format(which="WHERE id = :id")), {"id": n})
+
+
+def _move_some_for_each(session: Session) -> None:
+    for _user in (1, 2, 3):
+        session.execute(text(MOVE.format(which="")))
+
+
+def _add_a_row_with_the_next_number(session: Session) -> None:
+    """Nothing gets used up, so this does not end by itself."""
+    for _ in range(3):
+        session.execute(text(COUNT))
+
+
+@pytest.mark.parametrize("work", [_move_each, _move_some_for_each, _add_a_row_with_the_next_number])
+def test_rows_moved_for_each_item(elsewhere: Session, work: Work) -> None:
+    assert [(kind, count) for kind, _, count in _run(elsewhere, work)] == [("write_loop", 3)]

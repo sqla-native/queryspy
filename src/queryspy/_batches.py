@@ -17,7 +17,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import Column, TextClause
 from sqlalchemy.orm import FromStatement
@@ -162,13 +162,30 @@ def _range_of(ends: list[tuple[Any, int, Any]]) -> _Range | None:
 # A value in SQL that was written by hand, after the word that says what it is for.
 # ``LIMIT 20, 10`` is MySQL's way to write an offset and a limit.
 _VALUE = r"(?::\w+|-?\d+|'(?:[^']|'')*')"
+_TYPE = r"(?:\(\s*\d+(?:\s*,\s*\d+)?\s*\))?"
+# ``CAST(:id AS bigint)``, ``:id::bigint`` and ``(:id)::bigint`` are the value, for a driver
+# that has to be told its type.
+_TYPED = re.compile(
+    rf"\bCAST\s*\(\s*(?P<cast>{_VALUE})\s+AS\s+[\w\s.\"]{{1,60}}"
+    rf"{_TYPE}[\w\s]{{0,30}}(?:\[\s*\]\s*)*\)"
+    rf"|(?:(?P<typed>{_VALUE})|\(\s*(?P<bracketed>{_VALUE})\s*\))"
+    rf"\s*::\s*[\w.\"]+(?:\s+(?:precision|varying))?{_TYPE}"
+    r"(?:\s+with(?:out)?\s+time\s+zone)?(?:\[\s*\])*",
+    re.IGNORECASE,
+)
 _TEXT_ROLES = re.compile(
     rf"\bLIMIT\s+(?P<skipped>{_VALUE})\s*,\s*(?P<page>{_VALUE})"
     rf"|(?:\bLIMIT|\bFETCH\s+(?:FIRST|NEXT))\s+(?P<limit>{_VALUE})"
     rf"|\bOFFSET\s+(?P<offset>{_VALUE})"
-    rf"|(?:<=|>=|<(?!>)|(?<!<)>)\s*(?P<bounds>{_VALUE})",
+    rf"|(?:<=|>=|<(?!>)|(?<!<)>)\s*(?:(?P<bounds>{_VALUE})"
+    rf"|(?:ROW\s*)?(?P<row>\(\s*{_VALUE}(?:\s*,\s*{_VALUE})+\s*\)))",
     re.IGNORECASE,
 )
+_COLUMN = r"(?<![\w.\"`])((?:[\w\"`]+\.)*[\w\"`]+)"
+_COMPARED = re.compile(rf"{_COLUMN}\s*=\s*({_VALUE})(?![\w.])")
+_ORDERED = re.compile(rf"{_COLUMN}\s*[<>]=?\s*(:\w+)")
+# ``day = :day``, next to ``day > :day``: the next page by two columns, spelled out.
+_EQUAL = re.compile(r"(?<![<>!])=\s*(:\w+)")
 # ``IN (1, 2)``, ``IN (:a, :b)``, ``IN ((1, 'x'), (2, 'y'))``, which SQLite
 # writes with ``VALUES`` in front, ``= ANY(ARRAY[1, 2])``, and
 # one name for all of them: the keys of one run. An expanding ``IN :ids`` is rendered as
@@ -188,7 +205,7 @@ _ONE_VALUE = re.compile(_VALUE)
 _NAMED = re.compile(r"(?<!:):(\w+)")
 _NOT = re.compile(r"\bNOT\b", re.IGNORECASE)
 _LISTS = (list, tuple, set, frozenset)
-_NAMES_OF_ROLES = {"skipped": "offset", "page": "limit"}
+_NAMES_OF_ROLES = {"skipped": "offset", "page": "limit", "limit": "limit", "offset": "offset"}
 
 # ``?``, ``%s``, ``%(name)s`` or ``$1``: a value that only the driver was given.
 _DRIVER_VALUE = re.compile(r"\?|%s|%\(\w+\)s|\$\d")
@@ -230,22 +247,51 @@ def _lists_of_text(sql: str, value_of: Callable[[str], Any]) -> tuple[str, list[
     return _TEXT_LISTS.sub(take, sql), lists
 
 
-def _ways_of_text(sql: str) -> list[int]:
-    """``_ways``, for each of the bounds in the text."""
-    signs = [match[0][0] for match in _TEXT_ROLES.finditer(sql) if match["bounds"]]
-    if _NOT.search(sql):
-        return [0] * len(signs)
-    return [1 if sign == ">" else -1 for sign in signs]
+def _text_of(statement: TextClause | str) -> str:
+    """SQL that was written by hand, without the types of its values."""
+    return _TYPED.sub(lambda match: match[match.lastgroup or 0], render(statement))
+
+
+class _Bound(NamedTuple):
+    at: int
+    value: str
+    way: int
+
+
+def _bounds_of_text(sql: str) -> tuple[list[_Bound], bool, set[str]]:
+    """The bounds in the text, each with its way as in ``_ways``, whether they are one
+    position in an order of several columns, and those that say whose rows are wanted too."""
+    turned = _NOT.search(sql) is not None
+    found: list[_Bound] = []
+    after_a_row = False
+    for match in _TEXT_ROLES.finditer(sql):
+        if match["row"]:
+            # The values of a row have no way of their own.
+            after_a_row = True
+            found.extend(_Bound(match.start(), one, 0) for one in _ONE_VALUE.findall(match["row"]))
+        elif match["bounds"]:
+            way = 0 if turned else 1 if match[0][0] == ">" else -1
+            found.append(_Bound(match.start(), match["bounds"], way))
+    # ``id > :id AND owner = :id`` has one name for two things.
+    names = {bound.value for bound in found if bound.value[0] == ":"}
+    by_order = set(_ORDERED.findall(sql))
+    compared = _COMPARED.findall(sql)
+    keys = {name for column, name in compared if name in names and (column, name) not in by_order}
+    for match in _EQUAL.finditer(sql):
+        if match[1] in names:
+            after_a_row = True
+            found.append(_Bound(match.start(), match[1], 0))
+    return sorted(found, key=lambda bound: bound.at), after_a_row, keys
 
 
 def _read_text(statement: TextClause | str, given: Mapping[str, Any]) -> _Values | None:
     """The values of SQL that was written by hand, by the words in front of them. What
     is left of the text has to stay the same, like any other value."""
-    sql = render(statement)
+    sql = _text_of(statement)
     if isinstance(statement, str) and _DRIVER_VALUE.search(sql):
         return None
     values = _given_to(statement, given)
-    roles: dict[str, list[Any]] = {"limit": [], "offset": [], "bounds": []}
+    roles: dict[str, list[Any]] = {"limit": [], "offset": []}
     placed: set[str] = set()
 
     def value_of(written: str) -> Any:
@@ -254,22 +300,25 @@ def _read_text(statement: TextClause | str, given: Mapping[str, Any]) -> _Values
 
     sql, lists = _lists_of_text(sql, value_of)
     for match in _TEXT_ROLES.finditer(sql):
-        for name, value in match.groupdict().items():
-            if value is not None:
-                roles[_NAMES_OF_ROLES.get(name, name)].append(value_of(value))
+        for name, role in _NAMES_OF_ROLES.items():
+            if match[name] is not None:
+                roles[role].append(value_of(match[name]))
     if len(roles["limit"]) > 1 or len(roles["offset"]) > 1:
         # One of a subquery as well: which of them makes the pages is not clear.
         return None
+    bounds, after_a_row, keys = _bounds_of_text(sql)
     return _Values(
         limit=next(iter(roles["limit"]), None),
         offset=next(iter(roles["offset"]), None),
+        bounds=[value_of(bound.value) for bound in bounds],
+        ways=[bound.way for bound in bounds],
         plain=[
             _TEXT_ROLES.sub("", sql),
             *(value for name, value in values.items() if name not in placed),
+            *map(value_of, sorted(keys)),
         ],
-        bounds=roles["bounds"],
-        ways=_ways_of_text(sql),
         lists=lists,
+        after_a_row=after_a_row,
     )
 
 
@@ -506,9 +555,6 @@ def is_one_question(runs: Iterable[tuple[Any, Any]]) -> bool:
         return False
 
 
-_COMPARED = re.compile(rf"(?<![\w.\"`])((?:[\w\"`]+\.)*[\w\"`]+)\s*=\s*({_VALUE})(?![\w.])")
-
-
 def _compared(statement: Any, parameters: Any) -> list[tuple[str, Any]]:
     """Each column that a run compares with a value, and the value."""
     given = _named(parameters)
@@ -516,7 +562,7 @@ def _compared(statement: Any, parameters: Any) -> list[tuple[str, Any]]:
         values = _given_to(statement, given)
         return [
             (column, values[value[1:]] if value[0] == ":" else value)
-            for column, value in _COMPARED.findall(render(statement))
+            for column, value in _COMPARED.findall(_text_of(statement))
         ]
     return [(_name_of(node.left), _value(node.right, given)) for node in _equalities(statement)]
 
@@ -546,7 +592,7 @@ def _not_compared(statement: Any, parameters: Any) -> list[Any]:
     """Every other value of a run."""
     given = _named(parameters)
     if isinstance(statement, TextClause | str):
-        sql = render(statement)
+        sql = _text_of(statement)
         names = {value[1:] for _, value in _COMPARED.findall(sql)}
         rest = [value for name, value in _given_to(statement, given).items() if name not in names]
         return [_COMPARED.sub("", sql), *rest]

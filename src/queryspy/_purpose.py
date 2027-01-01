@@ -17,11 +17,14 @@ from __future__ import annotations
 import ast
 import linecache
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from functools import lru_cache
 from itertools import islice
 from types import CodeType
 from typing import TYPE_CHECKING, Any, NamedTuple
+
+from sqlalchemy.sql import visitors
+from sqlalchemy.sql.elements import BindParameter
 
 from ._frames import AppFrame
 from ._loops import is_in_loop, starts_again_after_an_error
@@ -55,6 +58,14 @@ _CUTTERS = frozenset(
     {"batch", "batched", "batches", "chunk", "chunked", "chunks", "grouper", "ichunked", "sliced"}
 )
 """What the functions that split a list are called, in ``itertools`` and elsewhere."""
+
+_GIVERS = frozenset({"bindparams", "dict"})
+"""What takes the values of a query as keywords."""
+
+_LIMITS = frozenset(
+    {"fail_after", "fail_at", "move_on_after", "move_on_at", "timeout", "timeout_at"}
+)
+"""What the blocks that end after some time are called, in ``asyncio`` and in ``anyio``."""
 
 
 class _Loop(NamedTuple):
@@ -266,17 +277,22 @@ def tries_again(group: list[QueryRecord], same: Callable[[list[QueryRecord]], bo
     )
 
 
-def _pauses(node: ast.Call) -> bool:
-    """``stop.wait(5)`` of an event: the pause of a worker that can be told to stop. Without a
-    time it waits for something to happen, and ``asyncio.wait(tasks)`` for work."""
-    function = node.func
-    if not isinstance(function, ast.Attribute) or function.attr != "wait":
-        return False
-    return ast.unparse(function.value) != "asyncio" and bool(node.args or node.keywords)
+def _waits_for_an_event(node: Any) -> bool:
+    """``stop.wait()``. ``asyncio.wait(tasks)`` waits for work."""
+    function = getattr(node, "func", None)
+    return (
+        isinstance(function, ast.Attribute)
+        and function.attr == "wait"
+        and ast.unparse(function.value) != "asyncio"
+    )
 
 
 def _sleeps(node: Any) -> bool:
     """Whether an expression waits for time to pass. ``sleep(0)`` only lets others run."""
+    if isinstance(node, ast.With | ast.AsyncWith):
+        # ``async with asyncio.timeout(5): await stop.wait()``
+        limited = any(_called(item.context_expr) in _LIMITS for item in node.items)
+        return limited and any(map(_waits_for_an_event, _own(node)))
     if not isinstance(node, ast.Call):
         return False
     name = _called(node).strip("_")
@@ -284,7 +300,9 @@ def _sleeps(node: Any) -> bool:
         # ``asyncio.wait_for(stop.wait(), 5)``. Of anything else it is a limit, not a pause.
         return any(_called(part) == "wait" for part in node.args)
     if name != "sleep":
-        return _pauses(node)
+        # ``stop.wait(5)`` of an event: the pause of a worker that can be told to stop. Without
+        # a time it waits for something to happen.
+        return _waits_for_an_event(node) and bool(node.args or node.keywords)
     return not any(isinstance(part, ast.Constant) and part.value == 0 for part in node.args)
 
 
@@ -353,25 +371,60 @@ def goes_over_items(group: list[QueryRecord]) -> bool:
     return all(loop is not None and _over_items(loop) for loop in map(_loop_around, group))
 
 
-def _starts_from_an_item(loop: _Loop) -> bool:
+def _pairs(node: Any) -> list[tuple[Any, ast.AST]]:
+    """The names and the values of ``{"name": name}``."""
+    if not isinstance(node, ast.Dict):
+        return []
+    return [
+        (getattr(key, "value", None), of) for key, of in zip(node.keys, node.values, strict=True)
+    ]
+
+
+def _given(loop: Any) -> Iterator[tuple[Any, ast.AST]]:
+    """What a loop gives to the calls in it by name: in ``execute(query, {"name": name})``,
+    with a name for the dict as well, and in ``query.bindparams(name=name)``."""
+    for node in _own(loop):
+        if isinstance(node, ast.Call):
+            for part in (*node.args, *(keyword.value for keyword in node.keywords)):
+                yield from _pairs(part)
+            if _called(node) in _GIVERS:
+                yield from ((keyword.arg, keyword.value) for keyword in node.keywords)
+        elif isinstance(node, ast.Assign):
+            yield from _pairs(node.value)
+
+
+def _starts_from_an_item(loop: _Loop, names: set[str]) -> bool:
     if not _over_items(loop):
         return False
     node = loop.node
     parts = getattr(node, "generators", (node,))
     items = set[str]().union(*(_variables(part.target) for part in parts))
-    return any(
-        isinstance(part, ast.Compare)
-        and isinstance(part.ops[0], _ORDERED)
-        and not items.isdisjoint(_variables(part))
+    compared = (
+        part
         for part in _own(node)
+        if isinstance(part, ast.Compare) and isinstance(part.ops[0], _ORDERED)
     )
+    given = (value for name, value in _given(node) if name in names)
+    return any(not items.isdisjoint(_variables(part)) for part in (*compared, *given))
+
+
+def _names_of_values(record: QueryRecord) -> set[str]:
+    """What the values of a query are called, where it was given them by name."""
+    given = record.parameters if isinstance(record.parameters, Mapping) else {}
+    if isinstance(record.statement, str):
+        return {*given}
+    nodes = visitors.iterate(record.statement)
+    return {*given, *(node.key for node in nodes if isinstance(node, BindParameter))}
 
 
 def starts_from_each_item(group: list[QueryRecord]) -> bool:
     """Whether the loop around these runs of one query goes over items and asks for what
     comes after each, or before it: the next few names after every name, say. A page is
     asked for with the end of the one before."""
-    return all(loop is not None and _starts_from_an_item(loop) for loop in map(_loop_around, group))
+    names = _names_of_values(group[0])
+    return all(
+        loop is not None and _starts_from_an_item(loop, names) for loop in map(_loop_around, group)
+    )
 
 
 def splits_a_list(group: list[QueryRecord]) -> bool:

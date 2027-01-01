@@ -81,6 +81,13 @@ class Note(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("queryspy_user.id"))
 
 
+class Team(Base):
+    __tablename__ = "queryspy_team"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(50))
+
+
 class Article(Base):
     __tablename__ = "queryspy_article"
 
@@ -517,6 +524,67 @@ def test_text_is_told_apart_by_what_it_does(session: Session) -> None:
         ("repeated_statement", "SELECT name FROM queryspy_user WHERE id = ?", 2),
         ("write_loop", "write", 2),
     ]
+
+
+TYPED_PAGE = text(
+    "SELECT id FROM queryspy_user WHERE id > CAST(:last AS decimal(10, 0)) ORDER BY id LIMIT 10"
+)
+PAGE_BY_ROW = text(
+    "SELECT name, id FROM queryspy_user WHERE (name, id) > (:name, :id) ORDER BY name, id LIMIT 10"
+)
+
+
+def test_pages_of_text_stay_silent(session: Session) -> None:
+    session.add_all(User(name=f"p{n // 15}", bio="") for n in range(40))
+    session.commit()
+    with record() as recorder:
+        last, position, pages = 0, ("", 0), 0
+        while page := session.scalars(TYPED_PAGE, {"last": last}).all():
+            last, pages = page[-1], pages + 1
+        while rows := session.execute(PAGE_BY_ROW, {"name": position[0], "id": position[1]}).all():
+            position, pages = (rows[-1].name, rows[-1].id), pages + 1
+    assert pages == 10
+    assert _found(recorder) == []
+    with record() as recorder:
+        for name in ("p0", "p1", "p2"):
+            session.execute(PAGE_BY_ROW, {"name": name, "id": 0}).all()
+    assert [finding.count for finding in recorder.findings()] == [3]
+
+
+@pytest.mark.asyncio
+async def test_pages_of_text_by_an_async_driver(
+    backend: tuple[str, str, str], engine: Engine
+) -> None:
+    async_engine = create_async_engine(_url(backend[2]))
+    async with AsyncSession(async_engine) as session:
+        session.add_all(User(name=f"p{n}", bio="") for n in range(40))
+        await session.commit()
+        with record() as recorder:
+            last, pages = 0, 0
+            while page := (await session.scalars(TYPED_PAGE, {"last": last})).all():
+                last, pages = page[-1], pages + 1
+    await async_engine.dispose()
+    assert pages == 5
+    assert _found(recorder) == []
+
+
+@pytest.mark.parametrize("backend", BACKENDS[:1], indirect=True)
+def test_rows_moved_in_steps_stay_silent(session: Session) -> None:
+    """Only PostgreSQL has a CTE that writes."""
+    session.execute(delete(Address))
+    session.add_all(User(name=f"p{n}", bio="") for n in range(6))
+    session.flush()
+    move = text(
+        "WITH old AS (DELETE FROM queryspy_user WHERE id IN "
+        "(SELECT id FROM queryspy_user LIMIT 2) RETURNING *) "
+        "INSERT INTO queryspy_team SELECT id, name FROM old"
+    )
+    with record(write_loops=True) as recorder:
+        steps = 0
+        while session.connection().execute(move).rowcount:
+            steps += 1
+    assert steps == 5
+    assert _found(recorder) == []
 
 
 def test_a_savepoint_per_row_stays_silent(session: Session) -> None:

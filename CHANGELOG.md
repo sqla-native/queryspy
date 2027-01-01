@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Pages in `text()` whose values have a type** are left alone: `WHERE id > CAST(:last AS bigint)
+  ... LIMIT 20`, or `(:last)::bigint`. PostgreSQL's drivers often have to be told. The same goes
+  for the offset, the limit and the keys of an `IN`.
+- **Pages by several columns in `text()`** are left alone, as those in SQLAlchemy's own
+  expressions are: `(day, id) > (:day, :id)`, and the same written with `OR`.
+- **The next few rows after each item, in `text()`,** passed for pages and are reported now, where
+  the loop gives the item to the query: `{"name": customer.name}`. So is a page for each item
+  whose text has one name for the item and for where the page starts.
+- **A worker that waits with a limit** is left alone: `async with asyncio.timeout(5): await
+  stop.wait()`, or the same with anyio's `move_on_after(5)`.
+- **Rows moved to another table in steps** are no `write_loop`:
+  `WITH old AS (DELETE ... RETURNING *) INSERT INTO archive ...`, until none is left.
 - The packages no longer hold two backup files and a cache of the test run. Nothing used them.
 
 ## [0.18.0] - 2027-01-01

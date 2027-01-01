@@ -358,13 +358,14 @@ LISTS = {
 
 MODULE = """
 import itertools
+from contextlib import contextmanager, suppress
 from threading import Event
 from time import sleep
 from types import SimpleNamespace
 
 from datetime import datetime
 
-from sqlalchemy import delete, func, literal, not_, or_, select, text, tuple_, update
+from sqlalchemy import bindparam, delete, func, literal, not_, or_, select, text, tuple_, update
 from tests.conftest import Team, User
 
 QUESTION = select(User.name).where(User.id == 1)
@@ -382,6 +383,8 @@ def SOME(keys):
 AFTER = select(User.name).order_by(User.name).limit(2)
 BEFORE = select(User.name).order_by(User.name.desc()).limit(2)
 NAMES = ["u0", "u2", "u4"]
+TEXT = "SELECT name FROM user WHERE name > :name ORDER BY name LIMIT 2"
+PAIR = "SELECT name FROM user WHERE (name, id) > (:name, :id) ORDER BY name, id LIMIT 2"
 
 
 def up_to(session, name, size=2):
@@ -414,6 +417,11 @@ asyncio = SimpleNamespace(wait=lambda tasks: None)
 
 def wait_for(result, seconds):
     return result
+
+
+@contextmanager
+def move_on_after(seconds):
+    yield
 
 
 class Lost(Exception):
@@ -501,6 +509,47 @@ AFTER_EACH = {
     """,
 }
 
+# ``TEXT`` asks for the two names after one, and ``PAIR`` for the two rows after a pair.
+IN_TEXT_AFTER_EACH = {
+    "by a dict": """
+        for name in NAMES:
+            session.execute(text(TEXT), {"name": name}).all()
+    """,
+    "with a type": """
+        typed = text(TEXT.replace(":name", "CAST(:name AS text)"))
+        for name in NAMES:
+            session.execute(typed, {"name": name}).all()
+    """,
+    "by a dict with a name": """
+        for name in NAMES:
+            given = {"name": name}
+            session.execute(text(TEXT), given).all()
+    """,
+    "by a dict for a keyword": """
+        for name in NAMES:
+            session.execute(text(TEXT), params={"name": name}).all()
+    """,
+    "by dict()": """
+        for user in map(lambda name: SimpleNamespace(name=name), NAMES):
+            session.execute(text(TEXT), dict(name=user.name)).all()
+    """,
+    "by bindparams()": """
+        for name in NAMES:
+            session.execute(text(TEXT).bindparams(name=name)).all()
+    """,
+    "in a list": """
+        [session.execute(text(TEXT), {"name": name}).all() for name in NAMES]
+    """,
+    "by two columns": """
+        for number, name in enumerate(NAMES):
+            session.execute(text(PAIR), {"name": name, "id": number}).all()
+    """,
+    "with an expression that has a parameter": """
+        for name in NAMES:
+            session.execute(AFTER.where(User.name > bindparam("name")), {"name": name}).all()
+    """,
+}
+
 AGAINST_THE_ORDER = {
     "in a helper, against the order": """
         for name in NAMES:
@@ -521,6 +570,25 @@ AGAINST_THE_ORDER = {
 }
 
 PAGES = {
+    "in text, with a list of what was found": """
+        last = ""
+        while last is not None:
+            rows = [{"name": row.name} for row in session.execute(text(TEXT), {"name": last})]
+            last = rows[-1]["name"] if rows else None
+    """,
+    "in text, with a dict about something else": """
+        last, seen = "", []
+        for name in NAMES:
+            last = max(session.scalars(text(TEXT), {"name": last}).all(), default="v")
+            seen.append({"item": name})
+            log = {"item": name}
+    """,
+    "in text, with the values from somewhere else": """
+        last = ""
+        for name in NAMES:
+            given = {**{"name": last}}
+            last = max(session.scalars(text(TEXT), given).all(), default="v")
+    """,
     "in a helper, with the order": """
         for name in reversed(NAMES):
             up_to(session, name)
@@ -635,6 +703,27 @@ ROUNDS = {
             session.scalar(select(User.name).where(User.id == next(this.numbers)))
             wait_for(Event().wait(0), 0.001)
     """,
+    "a limit around the wait for an event": """
+        while stop() != "u0":
+            session.scalar(select(User.name).where(User.id == next(this.numbers)))
+            with move_on_after(0.001) as scope:
+                event = Event()
+                event.set()
+                event.wait()
+    """,
+    "a limit of asyncio": """
+        import asyncio
+
+        async def run():
+            stopping = asyncio.Event()
+            while stop() != "u0":
+                session.scalar(select(User.name).where(User.id == next(this.numbers)))
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(0.001):
+                        await stopping.wait()
+
+        asyncio.run(run())
+    """,
     "an object that is reloaded": """
         users = [session.get(User, number) for number in KEYS[:1]] * 9
         while stop() != "u0":
@@ -682,6 +771,30 @@ NO_ROUNDS = {
     "work with a limit": """
         while stop() != "u0":
             wait_for(session.scalar(select(User.name).where(User.id == next(this.numbers))), 5)
+    """,
+    "work with a limit around it": """
+        while stop() != "u0":
+            with move_on_after(5):
+                session.scalar(select(User.name).where(User.id == next(this.numbers)))
+    """,
+    "waits for its own work, with a limit": """
+        while stop() != "u0":
+            with move_on_after(5):
+                asyncio.wait([name_of(session, next(this.numbers))])
+    """,
+    "waits for something to happen, in a block that is no limit": """
+        event = Event()
+        event.set()
+        while stop() != "u0":
+            session.scalar(select(User.name).where(User.id == next(this.numbers)))
+            with suppress(ValueError):
+                event.wait()
+    """,
+    "a limit for each item": """
+        for number in KEYS[:3]:
+            session.scalar(select(User.name).where(User.id == number))
+            with move_on_after(0.001):
+                Event().wait(0)
     """,
     "a function called wait": """
         def wait(seconds):
@@ -909,6 +1022,12 @@ def test_a_short_list_for_each_item_is_reported(said_about: Findings, body: str)
 
 @pytest.mark.parametrize("body", AFTER_EACH.values(), ids=AFTER_EACH)
 def test_the_next_few_after_each_item_are_no_pages(said_about: Findings, body: str) -> None:
+    assert [finding.kind for finding in said_about(body)] == ["repeated_statement"]
+
+
+@pytest.mark.parametrize("body", IN_TEXT_AFTER_EACH.values(), ids=IN_TEXT_AFTER_EACH)
+def test_the_next_few_after_each_item_in_text(said_about: Findings, body: str) -> None:
+    """The comparison is in the text, and the item is what it is given."""
     assert [finding.kind for finding in said_about(body)] == ["repeated_statement"]
 
 
