@@ -265,6 +265,17 @@ def _is_same(column: str, other: str) -> bool:
     return all(a == b for a, b in zip(one, two, strict=False))
 
 
+def _keys_of_text(sql: str) -> set[str]:
+    """The values that say whose rows are wanted: compared for equality with a column that
+    is not compared with them by order as well."""
+    by_order = _ORDERED.findall(sql)
+    return {
+        name
+        for column, name in _COMPARED.findall(sql)
+        if not any(name == value and _is_same(column, other) for other, value in by_order)
+    }
+
+
 def _bounds_of_text(sql: str) -> tuple[list[_Bound], bool, set[str]]:
     """The bounds in the text, each with its way as in ``_ways``, whether they are one
     position in an order of several columns, and those that say whose rows are wanted too."""
@@ -279,20 +290,13 @@ def _bounds_of_text(sql: str) -> tuple[list[_Bound], bool, set[str]]:
         elif match["bounds"]:
             way = 0 if turned else 1 if match[0][0] == ">" else -1
             found.append(_Bound(match.start(), match["bounds"], way))
-    # ``id > :id AND owner = :id`` has one name for two things.
     names = {bound.value for bound in found if bound.value[0] == ":"}
-    by_order = _ORDERED.findall(sql)
-    keys = {
-        name
-        for column, name in _COMPARED.findall(sql)
-        if name in names
-        and not any(name == value and _is_same(column, other) for other, value in by_order)
-    }
     for match in _EQUAL.finditer(sql):
         if match[1] in names:
             after_a_row = True
             found.append(_Bound(match.start(), match[1], 0))
-    return sorted(found, key=lambda bound: bound.at), after_a_row, keys
+    # ``id > :id AND owner = :id`` has one name for two things.
+    return sorted(found, key=lambda bound: bound.at), after_a_row, names & _keys_of_text(sql)
 
 
 def _read_text(statement: TextClause | str, given: Mapping[str, Any]) -> _Values | None:
