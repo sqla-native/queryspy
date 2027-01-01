@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.18.1] - 2027-01-01
+
 ### Fixed
 
 - **Pages in `text()` whose values have a type** are left alone: `WHERE id > CAST(:last AS bigint)
@@ -840,6 +842,7 @@ Initial release.
 - Async support with no extra setup — `AsyncSession` wraps a sync `Session`,
   and listeners are registered on the class.
 
+[0.18.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.18.1
 [0.18.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.18.0
 [0.17.0]: https://github.com/sqla-native/queryspy/releases/tag/v0.17.0
 [0.16.1]: https://github.com/sqla-native/queryspy/releases/tag/v0.16.1
