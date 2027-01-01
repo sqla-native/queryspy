@@ -32,6 +32,7 @@ from ._purpose import (
     splits_a_list,
     starts_from_each_item,
     tries_again,
+    tries_until_it_works,
     waits_for_an_answer,
 )
 from ._sql import COMMENTS, write_after_ctes
@@ -235,6 +236,8 @@ def writes_on_purpose(group: list[QueryRecord]) -> Excuse | None:
         return Excuse.CERTAIN
     if goes_in_rounds(group):
         return Excuse.ROUNDS
+    if tries_until_it_works(group):
+        return Excuse.ANSWER
     if tries_again(group, _written_again):
         return Excuse.RETRY
     return batched_as(

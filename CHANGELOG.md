@@ -17,7 +17,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Waiting with a list of pauses** is left alone: `for pause in (0.1, 0.5, 2)` with a
   `time.sleep(pause)`.
 - **What is tried again after an error** is left alone under pytest, if it asks with the same
-  values. A run says so with the other repeats that look deliberate.
+  values. A run says so with the other repeats that look deliberate. So is a write that is tried
+  in a `for _ in range(3)` until it says that it worked, as with a version column.
 - **Rows flushed a few at a time** are left alone when SQLAlchemy sends a statement for each of
   them, as it does for `row.n = Item.n + 1`.
 - **A purge with the time in it** is left alone:

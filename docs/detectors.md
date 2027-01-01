@@ -274,7 +274,8 @@ into. These loops have a reason and are left alone:
 - the same `UPDATE` or `DELETE` with the same values, run until nothing is left, or with a time
   that moves on, as in `while session.execute(delete(...).where(Log.at < now())).rowcount`. The
   same `UPDATE` for every item of a list is reported
-- a write that is tried again after an error, with the same values or another `datetime`
+- a write that is tried again after an error, with the same values or another `datetime`, or
+  tried a number of times until its `rowcount` says that it worked, as with a version column
 
 A test that is rolled back at the end often gives its session
 `join_transaction_mode="create_savepoint"`, where each `commit()` ends a savepoint. Those do not
