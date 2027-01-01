@@ -568,9 +568,9 @@ async def test_pages_of_text_by_an_async_driver(
     assert _found(recorder) == []
 
 
-def test_rows_moved_in_steps_stay_silent(engine: Engine, session: Session) -> None:
-    if engine.dialect.name != "postgresql":
-        pytest.skip("a CTE that writes is PostgreSQL's")
+@pytest.mark.parametrize("backend", BACKENDS[:1], indirect=True)
+def test_rows_moved_in_steps_stay_silent(session: Session) -> None:
+    """Only PostgreSQL has a CTE that writes."""
     session.execute(delete(Address))
     session.add_all(User(name=f"p{n}", bio="") for n in range(6))
     session.flush()
