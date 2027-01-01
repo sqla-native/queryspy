@@ -118,7 +118,7 @@ pytest examples -q --queryspy-baseline=examples/queryspy-baseline.json \
 ## 7. Packaging
 
 ```bash
-python scripts/check_packed_consumer.py     # wheel -> clean venv -> real use
+python scripts/check_packed_consumer.py     # only our files, then wheel -> clean venv -> real use
 python scripts/audit_production_surface.py  # pip-audit the production closure
 ```
 

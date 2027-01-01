@@ -1,8 +1,9 @@
-"""Install the built wheel into a clean virtualenv and use it as a consumer would.
+"""Look at what the packages hold, then install the wheel and use it as a consumer would.
 
 Catches packaging mistakes that the test suite structurally cannot: a module
 left out of the wheel, a missing `py.typed`, or a pytest entry point that does
-not resolve once installed rather than run from the source tree.
+not resolve once installed rather than run from the source tree. Or the other way
+round: a backup or a cache that lay in the source tree and was packed with it.
 """
 
 from __future__ import annotations
@@ -10,7 +11,9 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,15 +78,38 @@ def run(*args: str) -> None:
     subprocess.run(args, check=True)
 
 
+def not_ours(wheel: Path, sdist: Path) -> list[str]:
+    """What is in the packages and should not be."""
+    with zipfile.ZipFile(wheel) as packed:
+        extra = [
+            f"{wheel.name}: {name}"
+            for name in packed.namelist()
+            if not name.endswith(".py")
+            and name != "queryspy/py.typed"
+            and ".dist-info/" not in name
+        ]
+    # The files of the repository, with new ones, without what any .gitignore names.
+    listed = ["git", "ls-files", "--cached", "--others", "--exclude-standard"]
+    ours = set(subprocess.check_output(listed, cwd=ROOT, text=True).splitlines())
+    with tarfile.open(sdist) as packed_source:
+        names = [member.name.partition("/")[2] for member in packed_source if member.isfile()]
+    return extra + [f"{sdist.name}: {name}" for name in names if name not in {*ours, "PKG-INFO"}]
+
+
 def main() -> int:
     dist = ROOT / "dist"
     if dist.exists():
         shutil.rmtree(dist)
-    run(sys.executable, "-m", "build", "--wheel", str(ROOT))
+    run(sys.executable, "-m", "build", str(ROOT))
 
     wheels = sorted(dist.glob("*.whl"))
     if len(wheels) != 1:
         print(f"expected exactly one wheel, found {len(wheels)}", file=sys.stderr)
+        return 1
+
+    extra = not_ours(wheels[0], next(dist.glob("*.tar.gz")))
+    if extra:
+        print("these files do not belong in a package:", *extra, sep="\n  ", file=sys.stderr)
         return 1
 
     with tempfile.TemporaryDirectory() as tmp:
