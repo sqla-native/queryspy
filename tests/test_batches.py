@@ -107,6 +107,12 @@ def _text(rest: str, *runs: dict[str, Any]) -> list[Any]:
     ]
 
 
+def _addresses(rest: str, *rows: tuple[int, int]) -> list[Any]:
+    """Addresses in text, once after each of these rows."""
+    statement = text(f"SELECT id FROM address WHERE {rest} LIMIT 10")
+    return [statement.bindparams(user=user, id=key) for user, key in rows]
+
+
 def _keys(keys: Iterable[object]) -> str:
     return ", ".join(map(str, keys))
 
@@ -177,6 +183,55 @@ DELIBERATE = {
     "pages of text by a key that is not a number": [
         text(f"SELECT name FROM user WHERE name > '{k}' LIMIT 10") for k in ("u000", "u010")
     ],
+    "pages of text by key, with a type": _text(
+        "WHERE id > CAST(:start AS bigint) ORDER BY id LIMIT CAST(:size AS int)",
+        *_starts(0, 10, 20),
+    ),
+    "pages of text by key, with a type of several words": _text(
+        "WHERE id > cast( :start as numeric(10, 2) ) LIMIT 10", *_starts(0, 10, 20)
+    ),
+    "pages of text with a type, with no key for the first": _text(
+        "WHERE CAST(:start AS int) IS NULL OR id > CAST(:start AS int) LIMIT 10",
+        *_starts(None, 10, 20),
+    ),
+    "pages of text, with a type": _text(
+        "LIMIT 10 OFFSET CAST(:start AS bigint)", *_starts(0, 10, 20)
+    ),
+    "chunks of one list in text, each key with a type": [
+        text(
+            f"SELECT id FROM user WHERE id IN "
+            f"({_keys(f'CAST({n} AS int)' for n in range(start, start + 50))})"
+        )
+        for start in (1, 51)
+    ],
+    "pages of one user's rows, with a number in the text that is a key for once": [
+        text(f"SELECT id FROM address WHERE id > {n} AND user_id = 10 LIMIT 10")
+        for n in (0, 10, 20)
+    ],
+    "pages of text by two columns": _addresses(
+        "(user_id, id) > (:user, :id)", (1, 60), (1, 80), (2, 5), (4, 1)
+    ),
+    "pages of text by two columns, with types": _addresses(
+        "(user_id, id) > (CAST(:user AS int), CAST(:id AS bigint))", (1, 60), (1, 80), (2, 5)
+    ),
+    "pages of text by two columns that end alike": _addresses(
+        "(user_id, id) > (:user, :id)", (1, 2), (2, 2), (3, 2)
+    ),
+    "pages of text by two columns, one group": _addresses(
+        "(user_id, id) > (:user, :id)", (1, 10), (1, 20), (1, 30)
+    ),
+    "pages of text by two columns, written out": _addresses(
+        "(user_id < :user OR (user_id = :user AND id > :id))", (9, 60), (9, 80), (7, 5), (4, 1)
+    ),
+    "pages of text by two columns, written out with types": _addresses(
+        "user_id > CAST(:user AS int) OR (user_id = CAST(:user AS int) AND id > CAST(:id AS int))",
+        (1, 60),
+        (1, 80),
+        (2, 5),
+    ),
+    "pages of text by what a function makes of a column, written out": _addresses(
+        "(abs(user_id) > :user OR (abs(user_id) = :user AND id > :id))", (1, 60), (1, 80), (2, 5)
+    ),
     "pages of one user's rows, in text": _text(
         "WHERE name <> :name LIMIT 10 OFFSET :start",
         *({"name": "u5", "start": n} for n in (0, 10, 20)),
@@ -386,6 +441,34 @@ LOOPS = {
         )
         for n in (1, 3, 5)
     ],
+    "text with a typed key for every item": _text(
+        "WHERE id = CAST(:start AS int)", *_starts(1, 2, 3)
+    ),
+    "pages of text that overlap, with a type": _text(
+        "WHERE id > CAST(:start AS int) LIMIT 10", *_starts(1, 2, 3, 4)
+    ),
+    "a few after each of several rows, in text": _addresses(
+        "(user_id, id) > (:user, :id)", (1, 10), (1, 11), (1, 12), (2, 5)
+    ),
+    "a few after each of several rows in text, back and forth": _addresses(
+        "(user_id, id) > (:user, :id)", (1, 60), (1, 80), (1, 40), (1, 60), (3, 80)
+    ),
+    "a few before each of several rows in text, written out": _addresses(
+        "(user_id < :user OR (user_id = :user AND id > :id))", (9, 10), (9, 11), (7, 3)
+    ),
+    "two limits in text that are no position in an order": _addresses(
+        "user_id > :user AND id < :id", (1, 20), (2, 30), (3, 40)
+    ),
+    "one name in text for a limit and for whose rows they are": [
+        text("SELECT id FROM address WHERE id > :id AND user_id = :id LIMIT 10").bindparams(id=n)
+        for n in (1, 11, 21)
+    ],
+    "one name in text for a position and for whose rows they are": _addresses(
+        "(user_id > :user OR (user_id = :user AND id > :id)) AND email = :user",
+        (1, 60),
+        (2, 5),
+        (4, 1),
+    ),
     "text with no page at all": _text("WHERE id > :start", *_starts(0, 10, 20)),
 }
 
@@ -460,6 +543,12 @@ def test_text_for_the_driver(many: Session) -> None:
     """Its values are only known when they are written into it."""
     pages = [(f"SELECT id FROM user LIMIT 10 OFFSET {n}",) for n in (0, 10, 20)]
     assert _by_the_driver(many, pages) == []
+    names = ("u000", "u010", "u020")
+    by_name = [(f"SELECT id FROM user WHERE name > '{name}' LIMIT 10",) for name in names]
+    assert _by_the_driver(many, by_name) == []
+    named = "SELECT id FROM user WHERE bio = :bio LIMIT 10 OFFSET {}"
+    given = [(named.format(n), {"bio": ""}) for n in (0, 10, 20)]
+    assert _by_the_driver(many, given) == []
     page = "SELECT id FROM user LIMIT 10 OFFSET ?"
     assert _by_the_driver(many, [(page, (n,)) for n in (0, 10, 20)]) == [3]
 
@@ -536,3 +625,40 @@ def test_the_column_that_says_whose_rows_a_run_wants() -> None:
     # One of them compares something more, or a value that cannot be compared.
     assert key_of_the_items([*runs, (text("SELECT id FROM user WHERE id = 1"), None)]) is None
     assert key_of_the_items([(lookup, {"id": _Undecided()}), (lookup, {"id": 1})]) is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        r":last\:\:bigint",
+        r"(:last)\:\:bigint",
+        r"( :last ) \:\: bigint",
+        r":last\:\:double precision",
+        r":last\:\:numeric(10, 2)",
+        r":last\:\:timestamp(3) with time zone",
+        "CAST(:last AS timestamp(3) with time zone)",
+        'CAST(:last AS app."key")',
+    ],
+)
+def test_the_type_of_a_value_in_text_is_no_part_of_the_question(value: str) -> None:
+    """Written for PostgreSQL, whose drivers often have to be told."""
+
+    def how(rest: str, *lasts: int) -> Excuse | None:
+        statement = text(f"SELECT id FROM t WHERE {rest}")
+        runs = [(statement, {"last": last}) for last in lasts]
+        return batched_as(runs, lambda: False, lambda: False, lambda: False)
+
+    assert how(f"id > {value} ORDER BY id LIMIT 10", 0, 10, 20) is Excuse.PAGES
+    assert how(f"id > {value} ORDER BY id LIMIT 10", 0, 1, 2) is None
+    assert how(f"owner = {value} ORDER BY id LIMIT 10", 0, 10, 20) is None
+
+
+def test_a_position_that_is_called_a_row() -> None:
+    statement = text("SELECT id FROM t WHERE (day, id) > ROW (:day, :id) ORDER BY day, id LIMIT 10")
+    runs = [(statement, {"day": day, "id": key}) for day, key in ((1, 60), (1, 80), (2, 5))]
+    assert batched_as(runs, lambda: False, lambda: False, lambda: False) is Excuse.PAGES
+
+
+def test_a_typed_key_in_text_says_whose_rows_a_run_wants() -> None:
+    lookup = text("SELECT id FROM user WHERE name = 'x' AND id = CAST(:id AS bigint)")
+    assert key_of_the_items([(lookup, {"id": n}) for n in (1, 2)]) == "id"

@@ -153,7 +153,8 @@ splitting a long list of ids. Neither is reported:
   starting where the last one ended, or the same from the last key to the first
 
 Pages written as `text()` are known by the words in front of the values: `LIMIT 10
-OFFSET :start`, or `WHERE id > :last ... LIMIT 10`. Chunks are known there too, as `IN (1, 2)`,
+OFFSET :start`, or `WHERE id > :last ... LIMIT 10`. A value may have a type, as in
+`CAST(:last AS bigint)` or `(:last)::bigint`. Chunks are known there too, as `IN (1, 2)`,
 as `IN (:a, :b)`, as pairs in `(a, b) IN (...)` and as an array in `= ANY(:ids)`. A list of
 another length does not make it another query: a loop that writes the lines of each order into an
 `IN` is one finding.
@@ -164,7 +165,8 @@ same as the two lines of each order, and are reported.
 
 Asking for "the ten names after this one" for every customer, sorted by name, moves on like
 pages do. It is reported where the loop compares with its own item, as in
-`Customer.name > customer.name`. Where a helper makes that comparison it is missed, unless
+`Customer.name > customer.name`, or gives it to SQL written by hand, as in
+`{"name": customer.name}`. Where a helper makes that comparison it is missed, unless
 the values go the wrong way: after `second <= 5` the next page is further down, so
 `second <= 6` in a `for` loop over items is reported.
 
@@ -199,8 +201,9 @@ with `range(len(orders))`, or by taking items out of it until it is empty, is a 
 Where the source cannot
 be read, the repeat is reported.
 
-A `while` loop that sleeps between its rounds, or waits for a `threading.Event` for some
-seconds, is left alone too, whatever it asks for. Each
+A `while` loop that sleeps between its rounds is left alone too, whatever it asks for. So is one
+that waits for an event for some seconds: `stop.wait(5)`, `asyncio.wait_for(stop.wait(), 5)`, or
+`await stop.wait()` in an `asyncio.timeout(5)` or in anyio's `move_on_after(5)`. Each
 round of a worker is work of its own:
 
 ```python
@@ -273,7 +276,8 @@ into. These loops have a reason and are left alone:
 - a savepoint per row, so that a bad row can be skipped
 - the same `UPDATE` or `DELETE` with the same values, run until nothing is left, or with a time
   that moves on, as in `while session.execute(delete(...).where(Log.at < now())).rowcount`. The
-  same `UPDATE` for every item of a list is reported
+  same `UPDATE` for every item of a list is reported. Rows may move to another table on the way:
+  `WITH old AS (DELETE ... RETURNING *) INSERT INTO archive ...`
 - a write that is tried again after an error, with the same values or another `datetime`
 
 A test that is rolled back at the end often gives its session
@@ -284,6 +288,11 @@ open the savepoint with `session.begin_nested()`.
 An `UPDATE` with a version column that is tried until its `rowcount` says that it worked is
 reported, when a test makes it fail at first. It looks like a loop over items that stops at the
 first one that is not there. Put it in an [`ignore()`](pytest.md#ignoring-a-block).
+
+A worker that takes one job at a time is reported as well, when it reads a row with
+`with_for_update(skip_locked=True)`, changes it and commits. The `UPDATE` for each job is on
+purpose there, and looks like one for each item. Put an `ignore("write_loop")` around the loop, or
+claim the job with one `UPDATE ... RETURNING`.
 
 It is off by default because a test often creates its rows one at a time.
 
