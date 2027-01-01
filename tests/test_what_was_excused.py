@@ -59,7 +59,7 @@ def as_a_worker(session):
 
 
 def purge(session):
-    for each in (1, 2, 3):
+    for _ in range(3):
         session.execute(delete(User).where(User.id == -1))
 
 

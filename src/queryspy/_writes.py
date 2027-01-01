@@ -9,22 +9,31 @@ until nothing is left.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime
 from functools import partial
 from itertools import count
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary, ref
 
 from sqlalchemy import Connection, TextClause
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, SessionTransaction
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.elements import BindParameter
 
-from ._batches import batched_as, writes_many_rows
+from ._batches import batched_as, differs_in_bounds, writes_many_rows
 from ._excuses import Excuse
 from ._internals import UNKNOWN, is_flushing, savepoint_name, values_of_many_rows
-from ._purpose import goes_in_rounds, goes_over_items, splits_a_list, starts_from_each_item
+from ._purpose import (
+    goes_in_rounds,
+    goes_over_items,
+    splits_a_list,
+    starts_from_each_item,
+    tries_again,
+    waits_for_an_answer,
+)
 from ._sql import COMMENTS, write_after_ctes
 
 if TYPE_CHECKING:
@@ -37,7 +46,9 @@ __all__ = [
     "is_single_write",
     "on_before_flush",
     "on_flush_end",
+    "on_session_begin",
     "open_savepoint",
+    "sent_by_flush",
     "writes_on_purpose",
 ]
 
@@ -52,6 +63,11 @@ _numbers = count(1)
 _connections: WeakKeyDictionary[Connection, int] = WeakKeyDictionary()
 """A number for each. Two connections name their savepoints alike."""
 
+_joined: WeakKeyDictionary[Connection, set[Any]] = WeakKeyDictionary()
+"""The savepoints that stand for the transaction of a session, which joined one that was
+open already. Tests that roll back at the end are made so, and there every ``commit()``
+of the application goes on to another one."""
+
 _flushes = count(1)
 
 
@@ -61,7 +77,8 @@ class _Flush:
     outer: _Flush | None
     """The flush that this one runs in: a listener may have a session of its own."""
     number: int = field(default_factory=lambda: next(_flushes))
-    sent: set[str] = field(default_factory=set)
+    sent: dict[str, int] = field(default_factory=dict)
+    """How often it sent each statement that writes one row."""
 
 
 _flushing: ContextVar[_Flush | None] = ContextVar("queryspy_flushing", default=None)
@@ -116,10 +133,21 @@ def is_repeated_in_flush(sql: str) -> bool:
     flush = _flushing.get()
     if flush is None:
         return False
-    if sql in flush.sent:
-        return True
-    flush.sent.add(sql)
-    return False
+    flush.sent[sql] = flush.sent.get(sql, 0) + 1
+    return flush.sent[sql] > 1
+
+
+def sent_by_flush() -> dict[str, int] | None:
+    """What the flush being run sends, counted until it ends."""
+    flush = _flushing.get()
+    return None if flush is None else flush.sent
+
+
+def on_session_begin(session: Session, transaction: SessionTransaction, conn: Connection) -> None:
+    """Note the savepoint that a session opens in place of a transaction."""
+    joins = session.join_transaction_mode in ("create_savepoint", "conditional_savepoint")
+    if joins and transaction.parent is None and conn.in_nested_transaction():
+        _joined.setdefault(conn, set()).add(savepoint_name(conn))
 
 
 def flush_writing(sql: str) -> int | None:
@@ -137,6 +165,8 @@ def open_savepoint(conn: Connection) -> tuple[int, Any] | None:
     if name is UNKNOWN:
         # As if each statement had one of its own, which is no loop.
         name = next(_numbers)
+    elif name in _joined.get(conn, ()):
+        return None
     return _connections.setdefault(conn, next(_numbers)), name
 
 
@@ -153,6 +183,29 @@ def _values(record: QueryRecord) -> tuple[Any, ...]:
     return (record.sql, given, bound)
 
 
+def _all_the_same(values: Iterable[Any]) -> bool:
+    try:
+        first, *rest = values
+        return all(value == first for value in rest)
+    except Exception:
+        # As in ``batched_as``: comparing the application's own types can raise.
+        return False
+
+
+def _without_times(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {name: _without_times(part) for name, part in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_without_times(part) for part in value]
+    return None if isinstance(value, datetime) else value
+
+
+def _written_again(group: list[QueryRecord]) -> bool:
+    """Whether each of these writes has the values of the first, or only another time:
+    ``created_at`` is a moment later when a row is written again."""
+    return _all_the_same(_without_times(_values(record)) for record in group)
+
+
 def _in_savepoints_of_their_own(group: list[QueryRecord]) -> bool:
     savepoints = {record.savepoint for record in group}
     return None not in savepoints and len(savepoints) == len(group)
@@ -164,12 +217,12 @@ def _until_nothing_is_left(group: list[QueryRecord]) -> bool:
     sql = group[0].sql
     if describe(sql).startswith("INSERT") or write_after_ctes(sql) == "INSERT":
         return False
-    first, *rest = map(_values, group)
-    try:
-        return all(values == first for values in rest)
-    except Exception:
-        # As in ``batched_as``: comparing the application's own types can raise.
-        return False
+    if _all_the_same(map(_values, group)):
+        # The same again for every item of a list does not end when nothing is left.
+        return not goes_over_items(group)
+    # ``created < now()``, with another time in each round.
+    runs = [(record.statement, record.parameters) for record in group]
+    return differs_in_bounds(runs) and waits_for_an_answer(group)
 
 
 def writes_on_purpose(group: list[QueryRecord]) -> Excuse | None:
@@ -182,6 +235,8 @@ def writes_on_purpose(group: list[QueryRecord]) -> Excuse | None:
         return Excuse.CERTAIN
     if goes_in_rounds(group):
         return Excuse.ROUNDS
+    if tries_again(group, _written_again):
+        return Excuse.RETRY
     return batched_as(
         runs,
         is_split=partial(splits_a_list, group),

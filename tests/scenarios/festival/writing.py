@@ -297,3 +297,19 @@ def taken_from_a_queue_one_by_one(session: Session) -> int:
         if done == 4:
             break
     return done
+
+
+@found(write_loop="UPDATE product")
+def counter_raised_for_each_order(session: Session) -> None:
+    """The same statement every time, and one could add the number of orders."""
+    for _order in session.scalars(select(Order)).all():
+        session.execute(
+            update(PRODUCTS).where(PRODUCTS.c.id == 1).values(amount=PRODUCTS.c.amount + 1)
+        )
+
+
+@silent
+def purged_up_to_a_moment_that_moves(session: Session) -> None:
+    last = 1_000
+    while session.execute(delete(Ticket).where(Ticket.id < last)).rowcount:
+        last += 1

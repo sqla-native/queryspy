@@ -15,22 +15,28 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import Any
 
 from sqlalchemy import Column, TextClause
 from sqlalchemy.orm import FromStatement
 from sqlalchemy.sql import operators, visitors
-from sqlalchemy.sql.elements import BindParameter, ClauseElement
+from sqlalchemy.sql.elements import BindParameter, Case, ClauseElement
 from sqlalchemy.sql.functions import FunctionElement
-from sqlalchemy.sql.selectable import TextualSelect
+from sqlalchemy.sql.selectable import Alias, TextualSelect
 
 from ._excuses import Excuse
 from ._internals import is_known, limit_of, offset_of
 from ._sql import cut_rows, render
 
-__all__ = ["batched_as", "is_one_question", "key_of_the_items", "writes_many_rows"]
+__all__ = [
+    "batched_as",
+    "differs_in_bounds",
+    "is_one_question",
+    "key_of_the_items",
+    "writes_many_rows",
+]
 
 _RANGES = frozenset({operators.gt, operators.ge, operators.lt, operators.le})
 
@@ -512,9 +518,13 @@ def _compared(statement: Any, parameters: Any) -> list[tuple[str, Any]]:
             (column, values[value[1:]] if value[0] == ":" else value)
             for column, value in _COMPARED.findall(render(statement))
         ]
+    return [(_name_of(node.left), _value(node.right, given)) for node in _equalities(statement)]
+
+
+def _equalities(statement: Any) -> list[Any]:
     nodes: list[Any] = list(visitors.iterate(statement))
     return [
-        (str(node.left), _value(node.right, given))
+        node
         for node in nodes
         if getattr(node, "operator", None) is operators.eq
         and isinstance(node.left, Column)
@@ -522,16 +532,58 @@ def _compared(statement: Any, parameters: Any) -> list[tuple[str, Any]]:
     ]
 
 
+def _name_of(column: Any) -> str:
+    """``post.author_id``, for a column of an alias of ``post`` too."""
+    table = column.table
+    while isinstance(table, Alias):
+        table = table.element
+    name = str(getattr(table, "name", ""))
+    # SQLAlchemy names a subquery without a name only when it writes the statement.
+    return f"{name}.{column.name}" if name.isidentifier() else str(column.name)
+
+
+def _not_compared(statement: Any, parameters: Any) -> list[Any]:
+    """Every other value of a run."""
+    given = _named(parameters)
+    if isinstance(statement, TextClause | str):
+        sql = render(statement)
+        names = {value[1:] for _, value in _COMPARED.findall(sql)}
+        rest = [value for name, value in _given_to(statement, given).items() if name not in names]
+        return [_COMPARED.sub("", sql), *rest]
+    compared = {id(node.right) for node in _equalities(statement)}
+    nodes: list[Any] = list(visitors.iterate(statement))
+    return [
+        _value(node, given)
+        for node in nodes
+        if isinstance(node, BindParameter) and id(node) not in compared
+    ]
+
+
 def key_of_the_items(runs: Iterable[tuple[Any, Any]]) -> str | None:
     """The column that says whose rows each run wants, if there is one: the only one that
-    was compared with another value in some of them."""
+    was compared with another value in some of them, with nothing else that differs. A date
+    for each item is lost in a list of keys."""
+    runs = list(runs)
     try:
+        if not _all_equal([_not_compared(*run) for run in runs]):
+            return None
         places = zip(*(_compared(*run) for run in runs), strict=True)
         changing = {place[0][0] for place in places if not _all_equal(place)}
     except Exception:
         # As in ``batched_as``: comparing the application's own types can raise.
         return None
     return changing.pop() if len(changing) == 1 else None
+
+
+def differs_in_bounds(runs: Iterable[tuple[Any, Any]]) -> bool:
+    """Whether these runs of one statement differ only in what they compare by order."""
+    try:
+        known = [_read(*run) for run in runs]
+        rest = [replace(run, bounds=[], range=None) for run in known if run and run.bounds]
+        return len(rest) == len(known) and _all_equal(rest)
+    except Exception:
+        # As in ``batched_as``: comparing the application's own types can raise.
+        return False
 
 
 # --------------------------------------------------------------- several rows per write
@@ -555,7 +607,15 @@ def _keys_with_a_value_each(statement: Any, parameters: Any) -> list[Any]:
     if values is None or len(values.lists) != 1:
         return []
     keys = values.lists[0]
-    return keys if len(keys) > 1 and all(key in values.plain for key in keys) else []
+    nodes: list[Any] = list(visitors.iterate(statement))
+    in_cases = [
+        _value(part, _named(parameters))
+        for node in nodes
+        if isinstance(node, Case)
+        for part in visitors.iterate(node)
+        if isinstance(part, BindParameter)
+    ]
+    return keys if len(keys) > 1 and all(key in in_cases for key in keys) else []
 
 
 def _gives_each_key_a_value(runs: Sequence[tuple[Any, Any]]) -> bool:

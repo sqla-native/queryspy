@@ -16,15 +16,15 @@ from __future__ import annotations
 
 import ast
 import linecache
-from collections import deque
-from collections.abc import Iterator
+from collections import defaultdict, deque
+from collections.abc import Callable, Iterator
 from functools import lru_cache
 from itertools import islice
 from types import CodeType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._frames import AppFrame
-from ._loops import is_in_loop
+from ._loops import is_in_loop, starts_again_after_an_error
 
 if TYPE_CHECKING:
     from ._recorder import QueryRecord
@@ -35,6 +35,7 @@ __all__ = [
     "loop_of",
     "splits_a_list",
     "starts_from_each_item",
+    "tries_again",
     "waits_for_an_answer",
 ]
 
@@ -223,12 +224,19 @@ def _takes_items(loop: ast.While) -> bool:
     )
 
 
+def _goes_over_pauses(loop: ast.For) -> bool:
+    """``for pause in (0.1, 0.5, 2)`` with a ``sleep(pause)`` in it has no items, but a try
+    for each pause. A loop over items can sleep too, for as long after each of them."""
+    target = _variables(loop.target)
+    return any(_sleeps(node) and not target.isdisjoint(_variables(node)) for node in _own(loop))
+
+
 def _waits(loop: _Loop) -> bool:
     node = loop.node
     if isinstance(node, ast.While):
         if _takes_items(node):
             return False
-    elif not (isinstance(node, ast.For) and _is_attempts(node.iter)):
+    elif not isinstance(node, ast.For) or not (_is_attempts(node.iter) or _goes_over_pauses(node)):
         return False
     tests = list(_tests(node))
     learned = _learned(node, loop.line)
@@ -239,6 +247,23 @@ def waits_for_an_answer(group: list[QueryRecord]) -> bool:
     """Whether the loop around these runs of one query goes on or stops by what it
     answers: it polls for a change, or takes the next one until nothing is left."""
     return all(loop is not None and _waits(loop) for loop in map(_loop_around, group))
+
+
+def tries_again(group: list[QueryRecord], same: Callable[[list[QueryRecord]], bool]) -> bool:
+    """Whether these runs of one query repeat for no other reason than an error: nothing on
+    the way to them is in a loop, and something is tried again when it raises.
+
+    Each place has to ask the same again. ``map()`` over items is a loop that the way does
+    not show, and there a function that tries again gets another item every time."""
+    places: dict[Any, list[QueryRecord]] = defaultdict(list)
+    for record in group:
+        places[() if record.step is None else record.step.path].append(record)
+    return all(
+        any(starts_again_after_an_error(code, offset) for code, offset in path)
+        and loop_of(runs[0]) is None
+        and same(runs)
+        for path, runs in places.items()
+    )
 
 
 def _pauses(node: ast.Call) -> bool:

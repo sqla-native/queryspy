@@ -208,10 +208,11 @@ and no bound parameter, such as `SELECT 1`, which cannot depend on an item, and
 the same call made twice in sequence, in a test or in the code it calls, a loop
 written in a test, requests that a test sends at the same time and tasks that it waits
 for, pages of a
-result, chunks of one long list, one question asked until its answer changes, a
-`while` loop that sleeps between its rounds, a `refresh()` of what the last flush wrote,
-and the `SELECT` the ORM runs before a bulk write. For `write_loop`: one flush, many rows per
-statement, a savepoint per row, a purge repeated until nothing is left, rows that a factory
+result, chunks of one long list, one question asked until its answer changes or asked again
+after an error, a `while` loop that sleeps between its rounds, a `refresh()` of what the
+last flush wrote, and the `SELECT` the ORM runs before a bulk write. For `write_loop`: one flush, many rows per
+statement, a savepoint per row (but not the one that a `commit()` of a rolled back test
+opens), a purge repeated until nothing is left, rows that a factory
 writes with nothing of the application on the way. For
 `cartesian_load`: a chain, a scalar next to a collection, `contains_eager()`. For
 `blocking_query`: a worker thread, an async driver, `create_all()`, a query of the

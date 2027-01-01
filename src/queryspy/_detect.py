@@ -48,6 +48,7 @@ from ._purpose import (
     loop_of,
     splits_a_list,
     starts_from_each_item,
+    tries_again,
     waits_for_an_answer,
 )
 from ._reads import Load
@@ -351,7 +352,13 @@ def _once_for_one_parent(group: list[QueryRecord]) -> bool:
 
 
 def _in_rounds(group: list[QueryRecord]) -> Excuse | None:
-    return Excuse.ROUNDS if goes_in_rounds(group) else None
+    if goes_in_rounds(group):
+        return Excuse.ROUNDS
+    return Excuse.RETRY if tries_again(group, _asked_again) else None
+
+
+def _asked_again(group: list[QueryRecord]) -> bool:
+    return len({record.parent for record in group}) == 1 and is_one_question(_runs(group))
 
 
 def _once_or_in_rounds(group: list[QueryRecord]) -> Excuse | None:
@@ -434,7 +441,14 @@ def detect_writes(
 
 
 def _writes_of(repeats: _Repeats) -> list[Finding]:
-    return repeats.find(WRITE_LOOP, lambda record: _text_key(record.sql), writes_on_purpose)
+    return repeats.find(WRITE_LOOP, _write_key, writes_on_purpose)
+
+
+def _write_key(record: QueryRecord) -> str | None:
+    # One flush that wrote several rows, in a statement each: that was up to SQLAlchemy.
+    if record.sent_by_flush is not None and record.sent_by_flush.get(record.sql, 1) > 1:
+        return None
+    return _text_key(record.sql)
 
 
 def ignores_of_use(

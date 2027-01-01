@@ -31,6 +31,7 @@ class Excuse(Enum):
     KEY_RANGES = "ranges of a key"
     ANSWER = "waiting for an answer"
     ROUNDS = "rounds of a worker"
+    RETRY = "tried again after an error"
 
 
 @dataclass(frozen=True)
