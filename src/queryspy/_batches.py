@@ -575,12 +575,14 @@ def key_of_the_items(runs: Iterable[tuple[Any, Any]]) -> str | None:
     return changing.pop() if len(changing) == 1 else None
 
 
-def differs_in_bounds(runs: Iterable[tuple[Any, Any]]) -> bool:
+def differs_in_bounds(runs: Sequence[tuple[Any, Any]]) -> bool:
     """Whether these runs of one statement differ only in what they compare by order."""
     try:
         known = [_read(*run) for run in runs]
         rest = [replace(run, bounds=[], range=None) for run in known if run and run.bounds]
-        return len(rest) == len(known) and _all_equal(rest)
+        # One name in a text can stand for a bound and for a key.
+        keys = [_compared(*run) for run in runs]
+        return len(rest) == len(known) and _all_equal(rest) and _all_equal(keys)
     except Exception:
         # As in ``batched_as``: comparing the application's own types can raise.
         return False

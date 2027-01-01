@@ -519,6 +519,8 @@ def test_values_that_cannot_be_compared_are_not_several_rows() -> None:
     assert differs_in_bounds(_runs(sql, {"a": 1, "b": 1}, {"a": 1, "b": 2}))
     assert not differs_in_bounds(_runs(sql, {"a": 1, "b": 1}, {"a": 2, "b": 2}))
     assert not differs_in_bounds(_runs("DELETE FROM t WHERE a = :a", {"a": 1}, {"a": 1}))
+    one_name = "UPDATE t SET b = 0 WHERE b > :a AND a = :a"
+    assert not differs_in_bounds(_runs(one_name, {"a": 1}, {"a": 2}))
     assert not differs_in_bounds(_runs(sql, {"a": Undecided(), "b": 1}, {"a": Undecided(), "b": 2}))
 
 
