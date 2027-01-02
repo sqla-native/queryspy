@@ -140,10 +140,16 @@ def suspended_frames(stack: FrameType | None) -> Iterator[FrameType]:
         yield from frames_of(task)
 
 
-def _given_to(frames: Iterable[FrameType]) -> Iterator[Any]:
-    """What a thread has to do for a coroutine, as something that both of them hold."""
-    for frame in frames:
-        yield from answers_in((frame,))
+def _given_to_this_thread() -> Any:
+    """What this thread has to do for a coroutine, as something that both of them hold.
+
+    Not a generator: ``stack()`` begins at the frame that asks it, and two generators that
+    stop halfway would keep each other, with every frame above, until the next collection.
+    """
+    for frame in stack():
+        answer = next(answers_in((frame,)), None)
+        if answer is not None:
+            return answer
         if frame.f_code.co_name == "run" and frame.f_globals.get("__name__") == _POOL:
             item = frame.f_locals.get("self")
             # Python 3.14 keeps the function together with its arguments.
@@ -152,7 +158,8 @@ def _given_to(frames: Iterable[FrameType]) -> Iterator[Any]:
             if isinstance(given, partial) and isinstance(
                 getattr(given.func, "__self__", None), Context
             ):
-                yield given
+                return given
+    return None
 
 
 def _holds(frame: FrameType, given: Any) -> bool:
@@ -198,7 +205,7 @@ def waiting_for_this_thread() -> list[FrameType]:
     # ``future`` as well, which is its task.
     given = None
     if asyncio._get_running_loop() is None:
-        given = next(_given_to(stack()), None)
+        given = _given_to_this_thread()
     if given is None:
         return []
     rounds = iter(range(_ROUNDS))
