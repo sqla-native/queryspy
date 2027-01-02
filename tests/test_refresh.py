@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from sqlalchemy import ForeignKey, create_engine, select
+from sqlalchemy import ForeignKey, create_engine, event, select
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -145,3 +145,95 @@ def test_a_write_before_the_window_changes_nothing(session: Session) -> None:
         for team in session.scalars(select(Team)).all():
             session.refresh(team)
     assert _kinds(spy) == [("column_load", 4)]
+
+
+def _change(user: User) -> str:
+    """One read. SQLAlchemy writes the new name before it, and for that it has to load the
+    expired user once more."""
+    user.name = "changed"
+    return user.bio
+
+
+def _expired(session: Session) -> list[User]:
+    users = list(session.scalars(select(User)))
+    session.commit()
+    return users
+
+
+def test_an_object_loaded_again_for_the_flush_of_its_own_load(session: Session) -> None:
+    first, *_ = _expired(session)
+    with record() as spy:
+        _change(first)
+    assert [record.is_column_load for record in spy.orm_records] == [True]
+    assert spy.findings() == []
+
+
+def _each_object(session: Session, users: list[User]) -> None:
+    for user in users[:2]:
+        _change(user)
+
+
+def _one_object_after_each_commit(session: Session, users: list[User]) -> None:
+    for _ in range(2):
+        _change(users[0])
+        session.commit()
+
+
+def _others_in_the_flush(session: Session, users: list[User]) -> None:
+    """The flush that the read of one starts has to load two others."""
+    first, *others = users
+    for user in others[:2]:
+        user.name = "changed"
+    assert first.bio is not None
+
+
+@pytest.mark.parametrize(
+    "work", [_each_object, _one_object_after_each_commit, _others_in_the_flush]
+)
+def test_a_loop_of_loads_with_a_flush_in_each_is_reported(
+    session: Session, work: Callable[[Session, list[User]], None]
+) -> None:
+    users = _expired(session)
+    with record() as spy:
+        work(session, users)
+    assert [kind for kind, _ in _kinds(spy)] == ["column_load"]
+
+
+def test_a_listener_that_loads_the_object_again_and_again(session: Session) -> None:
+    """Only the one load that SQLAlchemy needs for the flush is left out."""
+    first, *_ = _expired(session)
+
+    def refresh_it(session: Session, context: object, instances: object) -> None:
+        for _ in range(3):
+            session.refresh(first, ["name"])
+
+    first.name = "changed"
+    event.listen(session, "before_flush", refresh_it)
+    with record() as spy:
+        assert first.bio is not None
+    assert {kind for kind, _ in _kinds(spy)} == {"column_load"}
+
+
+def test_a_read_and_a_later_flush_are_two_loads(session: Session) -> None:
+    first, *_ = _expired(session)
+    with record() as spy:
+        assert first.bio is not None
+        session.commit()
+        first.name = "changed"
+        session.flush()
+    assert [record.is_column_load for record in spy.orm_records] == [True, True]
+
+
+def test_a_load_in_the_flush_of_one_that_is_left_out(session: Session) -> None:
+    """In the second round the read is that of a write, so it is not in the records, and
+    only the load inside it says that there was a second round. The commit has one more."""
+    first, *_ = _expired(session)
+    with record() as spy:
+        for turn in range(2):
+            session.commit()
+            if turn:
+                first.name = "a"
+                session.commit()
+                first.name = "b"
+            assert first.bio is not None
+    assert _kinds(spy) == [("column_load", 3)]

@@ -331,6 +331,47 @@ async def executor_of_the_event_loop(session: AsyncSession) -> Any:
     return [await loop.run_in_executor(None, name, number) for number in (1, 2, 3)]
 
 
+def _genre_name(number: int) -> str | None:
+    with Session(blocking_engine()) as own:
+        return own.scalar(select(Genre.name).where(Genre.id == number))
+
+
+async def _in_a_thread(number: int) -> str | None:
+    """The one helper through which everything below asks."""
+    return await asyncio.to_thread(_genre_name, number)
+
+
+@silent
+async def two_questions_through_one_helper(session: AsyncSession) -> Any:
+    first = await _in_a_thread(1)
+    return first, await _in_a_thread(2)
+
+
+@found(repeated_statement="FROM genre WHERE genre.id = :")
+async def a_loop_through_the_same_helper(session: AsyncSession) -> Any:
+    return [await _in_a_thread(number) for number in (1, 2)]
+
+
+@found(repeated_statement="FROM genre WHERE genre.id = :")
+def asked_in_the_condition_of_a_loop(session: Session) -> int:
+    """Python writes the condition twice, for the first round and for the others."""
+    numbers = iter((1, 2))
+    number = next(numbers)
+    while session.scalar(select(Genre.name).where(Genre.id == number)) and number < 2:
+        number = next(numbers)
+    return number
+
+
+@silent
+def changed_after_a_commit_and_read(session: Session) -> Any:
+    """SQLAlchemy loads the genre twice for it: to write it, and to read it."""
+    genre = session.scalars(select(Genre)).first()
+    assert genre is not None
+    session.commit()
+    genre.name = "changed"
+    return genre.id
+
+
 # ------------------------------------------------------------------- rounds and waiting
 
 

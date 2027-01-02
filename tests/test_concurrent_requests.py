@@ -420,6 +420,22 @@ def test_the_outermost_request_counts() -> None:
     assert len(set(asked.answers)) == 1
 
 
+def test_the_outermost_request_counts_for_a_thread_too() -> None:
+    """An application that asks itself twice, whose endpoints run in a thread."""
+    asked = _Asked()
+
+    async def outer(scope: Any) -> None:
+        for _ in range(2):
+            await inner(_http(path="/inner"))
+
+    async def inner(scope: Any) -> None:
+        await asyncio.to_thread(asked.ask)
+
+    asyncio.run(outer(_http()))
+    assert len(asked.answers) == 2
+    assert len(set(asked.answers)) == 1
+
+
 def test_an_answer_is_not_given_to_another_request_later() -> None:
     """Python gives the ``id()`` of a mapping that is gone to the next one."""
     asked = _Asked()

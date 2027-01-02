@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import dis
 import sys
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import nullcontext, suppress
+from typing import Any
 
 import pytest
 
-from queryspy._loops import is_in_loop, starts_again_after_an_error
+from queryspy._loops import is_in_loop, one_place, starts_again_after_an_error
 
 
 def _here() -> bool:
@@ -378,3 +379,95 @@ def test_without_what_python_does_not_document(monkeypatch: pytest.MonkeyPatch) 
 
 def test_a_place_in_no_loop_at_all() -> None:
     assert not _here()
+
+
+def _places_of(function: Any, name: str) -> list[int]:
+    """Where a function calls ``name``, as its frame would say while that runs."""
+    offsets: list[int] = []
+
+    def note(*_: object) -> bool:
+        offsets.append(sys._getframe(1).f_lasti)
+        return len(offsets) < 3
+
+    function(**{name: note})
+    return [one_place(function.__code__, offset) for offset in offsets]
+
+
+def _in_the_condition(more: Callable[[], bool]) -> None:
+    while more():
+        pass
+
+
+def _in_a_finally(more: Callable[[], bool]) -> None:
+    for turn in range(3):
+        try:
+            if turn == 1:
+                continue
+        finally:
+            more()
+
+
+def _two_on_a_line(more: Callable[[], bool]) -> tuple[bool, bool, bool]:
+    return more(), more(), more()
+
+
+@pytest.mark.parametrize("function", [_in_the_condition, _in_a_finally])
+def test_the_copies_of_an_expression_are_one_place_in_the_loop(function: Any) -> None:
+    (place,) = set(_places_of(function, "more"))
+    assert is_in_loop(function.__code__, place)
+
+
+def test_every_call_on_a_line_is_a_place_of_its_own() -> None:
+    assert len(set(_places_of(_two_on_a_line, "more"))) == 3
+
+
+def test_what_a_loop_goes_over_is_not_the_loop() -> None:
+    """The call and the step to the next item have one position in the source."""
+    places: list[int] = []
+
+    def items() -> Iterator[int]:
+        for _ in range(2):
+            places.append(sys._getframe(1).f_lasti)
+            yield 1
+
+    def called() -> Iterator[int]:
+        places.append(sys._getframe(1).f_lasti)
+        return items()
+
+    def goes_over() -> None:
+        for _ in called():
+            pass
+
+    goes_over()
+    code = goes_over.__code__
+    call, *steps = [one_place(code, offset) for offset in places]
+    assert call not in steps
+    assert not is_in_loop(code, call)
+
+
+def test_a_function_without_positions() -> None:
+    """Python was told to leave them out, or the code was made by something else."""
+    code = _in_the_condition.__code__.replace(co_linetable=b"")
+    offsets = range(-1, len(code.co_code), 2)
+    assert [one_place(code, offset) for offset in offsets] == [*offsets]
+
+
+def test_with_fewer_positions_than_instructions(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Short:
+        co_code = _two_on_a_line.__code__.co_code
+
+        def co_positions(self) -> list[tuple[int, int, int, int]]:
+            return [(1, 1, 2, 3)]
+
+    instructions = list(dis.get_instructions(_two_on_a_line))
+    monkeypatch.setattr(dis, "get_instructions", lambda _: instructions)
+    monkeypatch.setattr("queryspy._loops.is_in_loop", lambda *_: False)
+    code: Any = Short()
+    assert [one_place(code, offset) for offset in (0, 2, 4)] == [0, 2, 4]
+
+
+def test_the_room_behind_an_instruction_is_at_its_place() -> None:
+    code = _two_on_a_line.__code__
+    calls = [each.offset for each in dis.get_instructions(code) if each.opname == "CALL"]
+    assert len(calls) == 3
+    assert [one_place(code, offset + 2) for offset in calls] == calls

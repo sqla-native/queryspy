@@ -21,7 +21,6 @@ of the test has given it something to do.
 
 from __future__ import annotations
 
-import sys
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -32,7 +31,7 @@ from weakref import WeakSet
 
 from ._frames import AppFrame
 from ._kinds import KINDS
-from ._tasks import answers_in, loop_run_by, stack
+from ._tasks import answers_in, in_other_threads, loop_run_by, stack
 
 if TYPE_CHECKING:
     from ._recorder import Recorder
@@ -92,9 +91,9 @@ class _Adopter:
         loops = {answer.get_loop() for answer in answers_in(stack())}
         if not loops:
             return False
-        running = sys._current_frames()
+        running = in_other_threads(loop_run_by)
         began = (thread for thread in threading.enumerate() if thread not in self.others)
-        return any(loop_run_by(running.get(thread.ident or 0)) in loops for thread in began)
+        return any(running.get(thread.ident or 0) in loops for thread in began)
 
 
 _adopters: list[_Adopter] = []

@@ -534,6 +534,8 @@ def _orm_record(
     is_lazy_load = (
         reloaded is None and state.lazy_loaded_from is not None and not _is_refreshing(state)
     )
+    if reloaded is not None and _writes.is_loaded_for_its_own_load(reloaded):
+        return None
     if _reads_back_a_write(reloaded):
         return None
     return QueryRecord(
@@ -587,6 +589,7 @@ def _on_orm_execute(state: ORMExecuteState) -> None:
     frame = capture_app_frame() if any(rec.capture_stacks for rec in listeners) else None
     record = _orm_record(state, reloaded, frame, _current_position(listeners))
     if record is not None:
+        _writes.loading_from_now(reloaded)
         for recorder in listeners:
             recorder.orm_records.append(record)
 
@@ -599,6 +602,7 @@ def _on_core_execute(
     execution_options: Any,
 ) -> None:
     _bulk_write.set(False)
+    _writes.loading_from_now(None)
     if _is_read(clauseelement):
         _on_direct_read(clauseelement, params)
     else:

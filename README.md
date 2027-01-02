@@ -109,7 +109,7 @@ until you name them in `queryspy_fail_on`.
 | [`unused_column`](https://sqla-native.github.io/queryspy/detectors/#unused_column) | A large column, such as the text of every article in a list, that no test ever reads |
 | [`call_in_transaction`](https://sqla-native.github.io/queryspy/detectors/#call_in_transaction) | A `requests`, `urllib3`, `httpx` or `aiohttp` call between a query and its commit, which keeps the connection and any row locks until the other side answers |
 
-[About 360 scenarios](https://sqla-native.github.io/queryspy/scenarios/) are checked on
+[About 370 scenarios](https://sqla-native.github.io/queryspy/scenarios/) are checked on
 every change: mistakes that must be reported, and correct code that must not be. The page
 also lists what is known not to work.
 

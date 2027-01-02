@@ -705,3 +705,176 @@ def test_places_are_found_through_an_async_session(project: pytest.Pytester) -> 
         """,
     )
     assert outcomes(project) == {"passed": 1, "failed": 1}
+
+
+THREADS = """
+import asyncio
+import anyio.to_thread
+from sqlalchemy import text
+
+
+def name_of(engine, number):
+    with Session(engine) as session:
+        return session.scalar(select(User.name).where(User.id == number))
+
+
+async def by_anyio(*given):
+    return await anyio.to_thread.run_sync(name_of, *given)
+
+
+async def by_asyncio(*given):
+    return await asyncio.to_thread(name_of, *given)
+
+
+async def two_places(ask, engine):
+    first = await ask(engine, 1)
+    return first, await ask(engine, 1)
+
+
+async def two_on_a_line(ask, engine):
+    return (await ask(engine, 1), await ask(engine, 1))
+
+
+async def one_for_each(ask, engine):
+    return [await ask(engine, number) for number in (1, 2)]
+
+
+async def all_at_once(ask, engine):
+    return await asyncio.gather(*(ask(engine, number) for number in (1, 2)))
+
+
+async def through_a_helper(ask, engine):
+    async def helper(number):
+        return await ask(engine, number)
+
+    for number in (1, 2):
+        await helper(number)
+"""
+
+IN_A_THREAD = """
+    import asyncio
+    import pytest
+    import service
+    from shop import *
+
+    @pytest.fixture
+    def engine():
+        engine = create_engine(
+            "sqlite://", poolclass=StaticPool, connect_args={{"check_same_thread": False}}
+        )
+        Base.metadata.create_all(engine)
+        yield engine
+        engine.dispose()
+
+    def test_plain(engine):
+        asyncio.run(service.{work}(service.{ask}, engine))
+
+    async def _run(engine):
+        await service.{work}(service.{ask}, engine)
+
+    @pytest.mark.asyncio
+    async def test_async(engine):
+        await _run(engine)
+
+    def test_request(engine):
+        from starlette.applications import Starlette
+        from starlette.responses import PlainTextResponse
+        from starlette.routing import Route
+        from starlette.testclient import TestClient
+
+        async def page(request):
+            await service.{work}(service.{ask}, engine)
+            return PlainTextResponse("ok")
+
+        assert TestClient(Starlette(routes=[Route("/", page)])).get("/").text == "ok"
+"""
+
+
+@pytest.mark.parametrize("ask", ["by_anyio", "by_asyncio"])
+@pytest.mark.parametrize(
+    ("work", "expected"),
+    [
+        ("two_places", "passed"),
+        ("two_on_a_line", "passed"),
+        ("one_for_each", "failed"),
+        ("all_at_once", "failed"),
+        ("through_a_helper", "failed"),
+    ],
+)
+def test_a_query_given_to_a_thread_is_at_the_place_that_waits_for_it(
+    project: pytest.Pytester, ask: str, work: str, expected: str
+) -> None:
+    """Async code often hands its queries to a helper in a thread, whose stack starts
+    there. A loop over two is enough to be found, although a new thread may get to its
+    query before the coroutine waits for it."""
+    project.makepyfile(service="from shop import *" + THREADS)
+    project.makepyfile(IN_A_THREAD.format(work=work, ask=ask))
+    assert outcomes(project) == {expected: 3}
+
+
+def test_the_loop_around_a_thread_is_named(project: pytest.Pytester) -> None:
+    project.makepyfile(service="from shop import *" + THREADS)
+    project.makepyfile(IN_A_THREAD.format(work="through_a_helper", ask="by_asyncio"))
+    result = project.runpytest("--queryspy-strict", "-k", "request")
+    result.stdout.fnmatch_lines(["*in the loop at *service.py:* in through_a_helper*"])
+
+
+WRITTEN_ONCE = """
+
+def in_the_condition(session, numbers):
+    number = next(numbers)
+    while name_of(session, number) and (number := next(numbers, None)):
+        pass
+
+
+def in_a_finally(session, numbers):
+    for number in numbers:
+        try:
+            if number == 1:
+                continue
+        finally:
+            name_of(session, number)
+
+
+def name_of(session, number):
+    return session.scalar(select(User.name).where(User.id == number))
+
+
+def two_on_a_line(session, numbers):
+    return max(name_of(session, 1), name_of(session, 2))
+"""
+
+
+@pytest.mark.parametrize(
+    ("work", "expected"),
+    [("in_the_condition", "failed"), ("in_a_finally", "failed"), ("two_on_a_line", "passed")],
+)
+def test_what_python_copies_is_still_one_place(
+    project: pytest.Pytester, work: str, expected: str
+) -> None:
+    project.makepyfile(service="from shop import *" + WRITTEN_ONCE)
+    project.makepyfile(f"""
+        import service
+
+        def test_it(session):
+            service.{work}(session, iter((1, 2)))
+    """)
+    assert outcomes(project) == {expected: 1}
+
+
+def test_two_calls_in_an_assert_are_two_places(project: pytest.Pytester) -> None:
+    """Older versions of pytest give everything in an ``assert`` the same position."""
+    project.makepyfile(service="from shop import *" + WRITTEN_ONCE)
+    project.makepyfile("""
+        import service
+
+        def check(session):
+            assert service.name_of(session, 1) != service.name_of(session, 2)
+
+        def test_in_a_helper(session):
+            check(session)
+
+        def test_it(session):
+            assert service.name_of(session, 1) != service.name_of(session, 2)
+    """)
+    assert outcomes(project) == {"passed": 2}

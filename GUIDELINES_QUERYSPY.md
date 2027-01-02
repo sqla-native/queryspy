@@ -157,6 +157,12 @@ why it rotted, and it is the first rule below.
   of 55 places. The loop comes from the way to the statement that `_steps.py` keeps, so it is
   known under pytest only, and a baseline entry or a finding without one stands for any loop.
 
+- **The way to a statement goes on through a thread** to the coroutine that waits for it
+  (`waiting_for_this_thread` in `_tasks.py`), when `asyncio.to_thread()` or anyio gave it the
+  work. The thread first lets the coroutine get to where it waits: a place that depends on
+  timing would split a loop. Where a coroutine gives work away in one place and waits in
+  another, as with `run_in_executor()`, the way ends at the thread, every time.
+
 - **What a loop is for is read from its source** (`_purpose.py`), and only for a repeat that
   its statements and values do not explain. It may excuse a repeat, or take back the excuse
   of looking like pages when the loop compares with its own item. A `while` that sleeps

@@ -44,9 +44,9 @@ from types import CodeType, FrameType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._concurrent import Askers
-from ._frames import _greenlet_frames, call_path
-from ._loops import is_in_loop
-from ._tasks import suspended_frames
+from ._frames import _greenlet_frames, call_path, is_library_code
+from ._loops import is_in_loop, one_place
+from ._tasks import suspended_frames, waiting_for_this_thread
 
 if TYPE_CHECKING:
     from ._recorder import Recorder
@@ -116,18 +116,35 @@ class TestSteps:
     def position(self) -> Step:
         """The step, and the way from it to the statement being run: a function
         the test calls once may itself do two things one after the other."""
-        path, test = call_path(self._code)
+        places, test = call_path(self._code)
         # An async test that is in sight runs the statement itself. A plain one may run an
         # event loop, with the tasks of that in between.
         asker = None
         if self._askers is not None and (test is None or not self._waits):
             asker = self._askers.current(in_a_task=test is not None)
         if test is None:
+            places = (*places, *self._way_to_this_thread())
             test = self._out_of_sight()
         if test is not self._frame:
             self._frame = test
             self._run += 1
+        # Older versions of pytest give everything in an ``assert`` the same position.
+        path = tuple(
+            dict.fromkeys(
+                (code, offset if self.is_test_code(code) else one_place(code, offset))
+                for code, offset in places
+            )
+        )
         return Step(self._run, None if test is None else test.f_lasti, path, asker)
+
+    def _way_to_this_thread(self) -> Iterator[tuple[CodeType, int]]:
+        """The places of the coroutines that gave the statement to this thread. Without
+        them, every query that goes through one helper is at one place."""
+        for frame in waiting_for_this_thread():
+            if not is_library_code(frame.f_code):
+                yield frame.f_code, frame.f_lasti
+            if frame.f_code is self._code:
+                return
 
     def _out_of_sight(self) -> FrameType | None:
         """The frame of a test that is not above the statement being run.

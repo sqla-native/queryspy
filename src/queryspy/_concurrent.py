@@ -32,7 +32,7 @@ from typing import Any
 from weakref import WeakKeyDictionary
 
 from ._frames import is_library_code
-from ._tasks import answers_in, frames_of, stack
+from ._tasks import frames_of, stack, waiting_for_this_thread
 
 __all__ = ["Askers"]
 
@@ -62,12 +62,8 @@ def _request_that_waits_for_this() -> Any:
     """The request whose endpoint this thread runs, by the coroutine that waits for the
     answer. A thread may be busy for the next request before the coroutine of the last one
     has woken up, but that one waits for another answer."""
-    for answer in answers_in(stack()):
-        for task in asyncio.all_tasks(answer.get_loop()):
-            frames = list(frames_of(task))
-            if any(waited is answer for waited in answers_in(frames)):
-                return next(_requests_in(frames), None)
-    return None
+    # The outermost comes last.
+    return next(_requests_in(reversed(waiting_for_this_thread())), None)
 
 
 def _request() -> Any:

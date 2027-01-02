@@ -111,7 +111,7 @@ The `fix:` line goes by what the query asks for:
 | The query, for each item | What does it for all of them |
 | --- | --- |
 | rows by a key | `select(...).where(order.id.in_(ids))` |
-| the same values every time | run it once, before the loop |
+| the same values every time | run it once and hand the answer on |
 | a count, a sum, a maximum | the same function with `group_by()` |
 | whether there is any | the keys that have one, `distinct()` |
 | the newest one, or the first few | `func.row_number()` over the rows of each |
@@ -131,6 +131,11 @@ It is the innermost loop of your own code on the way to the query, for every kin
 about repeats: `lazy_load`, `column_load`, `repeated_statement` and `write_loop`. Two loops
 over one function are two findings, and
 [two entries in a baseline](baseline.md#what-counts-as-the-same-finding).
+
+A query that a coroutine gives to a thread is followed to the line that waits for it, for
+`asyncio.to_thread()`, anyio and the `run_in_threadpool()` of Starlette and FastAPI. With
+`loop.run_in_executor()` the way ends where the thread starts, so two calls of one helper
+count as one place.
 
 The line is left out when the loop is around the query itself, because that is the line
 already shown. It is also left out when no loop is in sight: `map()`, a template or a

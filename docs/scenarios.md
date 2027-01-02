@@ -29,8 +29,8 @@ needs SQLAlchemy 2.0.32 or newer to be seen.
 | Writes | 14 | 20 |
 | Repositories, jobs, caches, resolvers | 17 | 16 |
 | FastAPI, Flask, Pydantic, Jinja | 19 | 15 |
-| Asynchronous code and threads | 21 | 14 |
-| **All** | **187** | **180** |
+| Asynchronous code and threads | 23 | 16 |
+| **All** | **189** | **182** |
 
 ## Known gaps
 
