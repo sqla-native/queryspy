@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import pytest
 from sqlalchemy import (
@@ -18,7 +18,17 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.sqlite import insert as upsert
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, mapped_column
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    Session,
+    aliased,
+    defaultload,
+    joinedload,
+    mapped_column,
+    relationship,
+    selectinload,
+)
 from sqlalchemy.pool import StaticPool
 
 from queryspy import record
@@ -181,7 +191,7 @@ ADVICE: dict[str, tuple[Work, str]] = {
     ),
     "the same every time": (
         lambda session: [session.scalar(select(User.name).where(User.id == 1)) for _ in IDS],
-        "it had the same values every time: run it once, before the loop, and hand the answer on",
+        "it had the same values every time: run it once and hand the answer on",
     ),
     "a count": (
         lambda session: [
@@ -323,3 +333,72 @@ def test_the_rows_of_an_array_are_sent_together() -> None:
     assert hint_for(finding) == (
         "send the rows together: one statement, with arrays that hold all of the items"
     )
+
+
+class _Shelves(DeclarativeBase):
+    pass
+
+
+class _Maker(_Shelves):
+    __tablename__ = "maker"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    boxes: Mapped[list[_Box]] = relationship(back_populates="maker")
+
+
+class _Box(_Shelves):
+    __tablename__ = "box"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    maker_id: Mapped[int] = mapped_column(ForeignKey("maker.id"))
+    maker: Mapped[_Maker] = relationship(back_populates="boxes")
+    things: Mapped[list[_Thing]] = relationship(back_populates="box")
+
+
+class _Thing(_Shelves):
+    __tablename__ = "thing"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    box_id: Mapped[int] = mapped_column(ForeignKey("box.id"))
+    box: Mapped[_Box] = relationship(back_populates="things")
+
+
+@pytest.mark.parametrize("loaded", [joinedload, selectinload])
+@pytest.mark.parametrize(
+    ("options", "advice"),
+    [
+        (
+            [(_Thing.box,)],
+            ".options(defaultload(_Thing.box).joinedload(_Box.maker)) - or selectinload() if "
+            "you would rather keep it a separate query",
+        ),
+        (
+            [(_Thing.box, _Box.maker)],
+            ".options(defaultload(_Thing.box).defaultload(_Box.maker).selectinload(_Maker.boxes))",
+        ),
+    ],
+    ids=["one in between", "two in between"],
+)
+def test_the_fix_for_a_relationship_of_a_relationship(
+    loaded: Callable[[Any], Any], options: list[tuple[Any, ...]], advice: str
+) -> None:
+    """The advice runs as it is, next to the option that loads what is in between."""
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    _Shelves.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all(_Thing(box=_Box(maker=_Maker())) for _ in range(3))
+        session.commit()
+
+    def work(*more: Any) -> list[Finding]:
+        first = loaded(options[0][0])
+        for step in options[0][1:]:
+            first = getattr(first, loaded.__name__)(step)
+        with Session(engine) as session, record() as spy:
+            for thing in session.scalars(select(_Thing).options(first, *more)):
+                assert thing.box.maker.boxes
+        return spy.findings()
+
+    worst = next(f for f in work() if f.label.startswith("_Thing."))
+    assert hint_for(worst) == advice
+    option = advice.removeprefix(".options(").partition(" - or ")[0].removesuffix(")")
+    names = {"defaultload": defaultload, **globals()}
+    fixed = eval(option, names)
+    assert worst.label not in [finding.label for finding in work(fixed)]
+    engine.dispose()

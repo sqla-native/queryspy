@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 __all__ = [
     "describe",
     "flush_writing",
+    "is_loaded_for_its_own_load",
     "is_repeated_in_flush",
     "is_single_write",
     "on_before_flush",
@@ -74,7 +75,7 @@ of the application goes on to another one."""
 _flushes = count(1)
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Flush:
     session: ref[Session]
     outer: _Flush | None
@@ -82,10 +83,15 @@ class _Flush:
     number: int = field(default_factory=lambda: next(_flushes))
     sent: dict[str, int] = field(default_factory=dict)
     """How often it sent each statement that writes one row."""
+    for_a_load_of: Any = None
+    """The object whose load started it, until the flush has loaded that one too."""
 
 
 _flushing: ContextVar[_Flush | None] = ContextVar("queryspy_flushing", default=None)
 """The flush being run, if one is."""
+
+_loading: ContextVar[Any] = ContextVar("queryspy_loading", default=None)
+"""A weak reference to the object that is to be loaded again, until that is sent."""
 
 
 def is_single_write(statement: Any, many: bool) -> bool:
@@ -120,7 +126,29 @@ def _flush_around(session: Session) -> _Flush | None:
 
 
 def on_before_flush(session: Session, flush_context: Any, instances: Any) -> None:
-    _flushing.set(_Flush(ref(session), _flush_around(session)))
+    _flushing.set(
+        _Flush(ref(session), _flush_around(session), for_a_load_of=loading_from_now(None))
+    )
+
+
+def loading_from_now(state: Any) -> Any:
+    """Note which object is to be loaded again, by a load that is in the records, and say
+    which one was."""
+    before = _loading.get()
+    _loading.set(None if state is None else ref(state))
+    return None if before is None else before()
+
+
+def is_loaded_for_its_own_load(state: Any) -> bool:
+    """Whether a flush loads the object whose load started that flush.
+
+    An object that was changed after a commit is loaded to be written, and once more to be
+    read. The application read it once, and the load around this one is in the records."""
+    flush = _flushing.get()
+    if flush is None or flush.for_a_load_of is not state:
+        return False
+    flush.for_a_load_of = None
+    return True
 
 
 def on_flush_end(session: Session, context: Any) -> None:

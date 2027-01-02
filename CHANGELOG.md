@@ -6,6 +6,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **A query that a coroutine gives to a thread** now belongs to the line that waits for it, for
+  `asyncio.to_thread()`, anyio and the `run_in_threadpool()` of Starlette and FastAPI. Two
+  queries from two lines, through one helper, were reported as a repeat and are left alone. A
+  loop over the helper is reported with the line of the loop.
+- **An object that is read after a commit and a change** is loaded twice by SQLAlchemy, once to
+  write it and once to read it. That counts as one load now.
+
+### Fixed
+
+- **A loop of two whose query is in the condition of a `while`, or in a `finally`,** was missed:
+  Python has that code twice, which looked like two places.
+- A loop of two in an async test, through `asyncio.to_thread()`, could be missed.
+- Under pytest, a query from a thread that an event loop gave its work to could keep variables of
+  the application until the next garbage collection. A session does not load an object again that
+  is still there, so a test could send fewer queries than without queryspy.
+- **The `fix:` for a relationship of a relationship** is code that runs:
+  `.options(defaultload(Order.customer).selectinload(Customer.addresses))`.
+- The `fix:` for a query with the same values every time no longer speaks of a loop, which there
+  may not be.
+
 ## [0.18.3] - 2027-01-01
 
 ### Fixed

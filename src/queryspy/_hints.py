@@ -15,13 +15,17 @@ __all__ = ["hint_for", "hint_for_growth"]
 
 
 def _relationship_hint(finding: Finding) -> str:
-    target = finding.label
+    # A model and its relationship, and again for each relationship further on. What is on
+    # the way keeps the option it has.
+    parts = finding.label.split(".")
+    *on_the_way, target = [".".join(parts[at : at + 2]) for at in range(0, len(parts), 2)]
+    before = "".join(f"defaultload({each})." for each in on_the_way)
     if finding.uselist is False:
         return (
-            f".options(joinedload({target})) - or selectinload() if you would rather "
+            f".options({before}joinedload({target})) - or selectinload() if you would rather "
             f"keep it a separate query"
         )
-    return f".options(selectinload({target}))"
+    return f".options({before}selectinload({target}))"
 
 
 # The key of the row, which a refresh reads again and a deferred column does not.
@@ -70,10 +74,7 @@ _FIRST_FEW = re.compile(r" ORDER BY .* (?:LIMIT|FETCH FIRST)\b", re.IGNORECASE)
 
 def _repeated_hint(finding: Finding) -> str:
     if finding.same_values:
-        return (
-            "it had the same values every time: run it once, before the loop, and hand the "
-            "answer on"
-        )
+        return "it had the same values every time: run it once and hand the answer on"
     column = finding.key and finding.key.translate(_NO_QUOTES)
     if aggregate := _AGGREGATE.match(finding.sql):
         function = f"func.{aggregate[1].lower()}(...)"

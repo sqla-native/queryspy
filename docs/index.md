@@ -78,7 +78,7 @@ It is built on `do_orm_execute`, the event SQLAlchemy 2.0 added, which says when
 lazy load. Two checks that are off by default need more, and the
 [design notes](design.md#the-one-patch) say what they replace, and for how long.
 
-[About 360 scenarios](scenarios.md) are checked on every change, and the ones that
+[About 370 scenarios](scenarios.md) are checked on every change, and the ones that
 do not work yet are listed next to the others. The rules for pages, chunks and ranges are
 also [modelled and proved in Lean](scenarios.md#what-is-proved). Most of queryspy is not.
 

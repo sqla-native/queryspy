@@ -26,7 +26,7 @@ from functools import lru_cache
 from itertools import chain, pairwise
 from types import CodeType
 
-__all__ = ["is_in_loop", "starts_again_after_an_error"]
+__all__ = ["is_in_loop", "one_place", "starts_again_after_an_error"]
 
 _JUMPS = frozenset((*dis.hasjrel, *dis.hasjabs))
 
@@ -133,6 +133,30 @@ def _repeated(code: CodeType) -> tuple[frozenset[int], frozenset[int]]:
 def is_in_loop(code: CodeType, offset: int) -> bool:
     """Whether the instruction at ``offset`` runs again before ``code`` returns."""
     return offset in _repeated(code)[0]
+
+
+@lru_cache(maxsize=4096)
+def one_place(code: CodeType, offset: int) -> int:
+    """One offset for every copy that Python makes of the same expression.
+
+    The condition of a ``while`` is in the bytecode twice before Python 3.14, once for the
+    first round and once for the others. So is a ``finally``, for each way into it. The
+    copies have one position in the source. Two calls on a line have one each.
+    """
+    positions = dict(zip(range(0, len(code.co_code), 2), code.co_positions(), strict=False))
+    here = positions.get(offset)
+    if here is None or None in here:
+        return offset
+    # ``for row in rows():`` has the call and the step of the loop at one position, so the
+    # kind of instruction counts too. A frame can point past it, at the room behind it.
+    kinds = {
+        instruction.offset: instruction.opname
+        for instruction in dis.get_instructions(code)
+        if positions.get(instruction.offset) == here
+    }
+    own = kinds.get(max((start for start in kinds if start <= offset), default=offset))
+    copies = [copy for copy, kind in kinds.items() if kind == own] or [offset]
+    return next((copy for copy in copies if is_in_loop(code, copy)), copies[0])
 
 
 def starts_again_after_an_error(code: CodeType, offset: int) -> bool:
