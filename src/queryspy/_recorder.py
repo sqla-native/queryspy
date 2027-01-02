@@ -27,7 +27,6 @@ cover async for free.
 
 from __future__ import annotations
 
-import re
 import threading
 import time
 from collections import Counter
@@ -69,7 +68,7 @@ from ._kinds import (
 )
 from ._reads import Load
 from ._shapes import snapshot_line
-from ._sql import render, write_after_ctes
+from ._sql import READ, render, write_after_ctes
 from ._transactions import OpenTransactions
 from ._windows import Ignore, close_window, ignores, nobody, open_window, windows
 
@@ -89,11 +88,6 @@ __all__ = [
 ]
 
 _START_KEY = "_queryspy_started"
-
-# A ``text()`` statement that reads, unless a write follows its CTEs. Its keywords are
-# the only signal there is: SQLAlchemy does not parse textual SQL, so ``is_select`` is
-# False for it.
-_TEXT_READ = re.compile(r"\s*\(*\s*(?:SELECT|WITH)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -425,7 +419,9 @@ def _describe_path(state: ORMExecuteState) -> tuple[str | None, bool | None]:
 
 
 def _reads(sql: str) -> bool:
-    return _TEXT_READ.match(sql) is not None and write_after_ctes(sql) is None
+    """Whether SQL that was written by hand reads. Its keywords are the only signal there is:
+    SQLAlchemy does not parse it, so ``is_select`` is False for it."""
+    return READ.match(sql) is not None and write_after_ctes(sql) is None
 
 
 def _is_text_read(statement: Any) -> bool:

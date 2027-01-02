@@ -526,6 +526,18 @@ def test_text_is_told_apart_by_what_it_does(session: Session) -> None:
     ]
 
 
+def test_a_read_behind_a_comment(backend: tuple[str, str, str], engine: Engine) -> None:
+    tags = ["/* it's from a job */ ", "-- name: get_user\n"]
+    if backend[0] == "mysql":
+        tags.append("# name: get_user\n")
+    for tag in tags:
+        lookup = text(f"{tag}SELECT name FROM queryspy_user WHERE id = :id")
+        with engine.connect() as connection, record() as spy:
+            for number in (1, 2, 3):
+                connection.execute(lookup, {"id": number}).all()
+        assert [finding.count for finding in spy.findings()] == [3]
+
+
 TYPED_PAGE = text(
     "SELECT id FROM queryspy_user WHERE id > CAST(:last AS decimal(10, 0)) ORDER BY id LIMIT 10"
 )

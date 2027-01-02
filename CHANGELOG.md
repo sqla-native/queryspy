@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A read in hand-written SQL with a comment in front** was not recorded, so its loops were
+  missed: `/* page */ SELECT ...` and `-- name: get_user`, in `text()` and in
+  `exec_driver_sql()`. The comment is no part of the question: one that changes with each
+  request makes no difference.
+- **An operator that ends in `<` or `>`**, such as `<->`, `<=>` and `@>`, was taken for the key of a
+  page in hand-written SQL, so a search for each item was missed.
+- `id > CONVERT(:last, signed)` and `id > (:last)` are pages of hand-written SQL too, and are no
+  longer reported.
+
 ## [0.18.2] - 2027-01-01
 
 ### Fixed

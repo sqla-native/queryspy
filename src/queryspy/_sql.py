@@ -14,10 +14,13 @@ from typing import Any
 
 from ._internals import cache_key
 
-__all__ = ["COMMENTS", "cut_rows", "render", "same_lists", "write_after_ctes"]
+__all__ = ["COMMENTS", "READ", "cut_rows", "render", "same_lists", "write_after_ctes"]
 
-COMMENTS = r"(?:\s|--[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/)*"
+COMMENTS = r"(?:\s|(?:--|#)[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/)*"
 """What can stand before a statement: a tag of the application's, say."""
+
+READ = re.compile(rf"(?P<comments>{COMMENTS})(?:\({COMMENTS})*(?:SELECT|WITH)\b", re.IGNORECASE)
+"""How a statement starts that reads, unless a write follows its CTEs."""
 
 _STARTS_WITH_CTES = re.compile(rf"{COMMENTS}WITH\b", re.IGNORECASE)
 _TOKENS = re.compile(
@@ -54,6 +57,9 @@ _rendered: dict[Any, str] = {}
 
 def _compile(statement: Any) -> str:
     sql = str(statement)
+    if read := READ.match(sql):
+        # A name or the number of a request in front of a query is no part of what it asks.
+        sql = sql[read.end("comments") :]
     if "--" in sql:
         # On one line, all that follows such a comment would be a part of it.
         sql = _LINE_COMMENT.sub(lambda match: match["kept"] or " ", sql)

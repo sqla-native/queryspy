@@ -80,6 +80,14 @@ def test_a_comment_ends_with_its_line(sql: str, expected: str) -> None:
     assert _sql.render(text(sql)) == expected
 
 
+@pytest.mark.parametrize(
+    "sql",
+    ["# for MySQL's own\nSELECT 'a # b'", "/* a */ # b\n-- c\nSELECT 'a # b'", "SELECT 'a # b'"],
+)
+def test_a_comment_in_front_of_a_read_is_left_out(sql: str) -> None:
+    assert _sql.render(text(sql)) == _sql.render(sql) == "SELECT 'a # b'"
+
+
 def test_the_cache_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_sql, "_MAX_SHAPES", 2)
     for name in ("a", "b", "c"):
