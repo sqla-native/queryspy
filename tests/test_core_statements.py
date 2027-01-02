@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import Session
 
 from queryspy import ignore, no_n_plus_one, record
+from queryspy._hints import hint_for
 
 from .conftest import Address, User
 
@@ -174,6 +175,10 @@ def test_literal_text_loop_through_a_session(session: Session) -> None:
         "  SELECT name FROM user WHERE id = {i}",
         "with u as (SELECT * FROM user) select name from u where id = {i}",
         "WITH u AS (SELECT * FROM user) SELECT name FROM u WHERE id = {i}",
+        "-- name: get_user\nSELECT name FROM user WHERE id = {i}",
+        "/* it's a page */ SELECT name FROM user WHERE id = {i}",
+        "/* one */ -- two\n /* three */ SELECT name FROM user WHERE id = {i}",
+        "/* page */ WITH u AS (SELECT * FROM user) SELECT name FROM u WHERE id = {i}",
     ],
 )
 def test_text_reads_are_recognised_however_they_start(session: Session, sql: str) -> None:
@@ -390,6 +395,48 @@ def test_a_loop_of_driver_sql_is_reported(engine: Engine) -> None:
     assert (finding.kind, finding.count) == ("repeated_statement", 3)
     assert finding.frame is not None
     assert finding.frame.function == "test_a_loop_of_driver_sql_is_reported"
+
+
+def test_driver_sql_behind_a_comment_is_a_read(engine: Engine) -> None:
+    with engine.connect() as connection, record() as spy:
+        for n in (1, 2, 3):
+            connection.exec_driver_sql("/* page */ SELECT name FROM user WHERE id = ?", (n,)).all()
+    assert _summary(spy) == [("repeated_statement", 3)]
+
+
+@pytest.mark.parametrize("tag", ["/* ping from job {n} */", "/* it's {n} */", "-- request {n}\n"])
+def test_a_comment_in_front_is_no_part_of_the_question(session: Session, tag: str) -> None:
+    """Request numbers and traces change with each query, and may hold any word."""
+
+    def found(sql: str, *values: int) -> list[tuple[str, int, str, str]]:
+        with record() as spy:
+            for n, value in enumerate(values):
+                statement = text(f"{tag.format(n=n)} {sql.format(value=value)}")
+                session.execute(statement).all()
+        return [(one.kind, one.count, one.label, hint_for(one)) for one in spy.findings()]
+
+    assert found("SELECT 1", 0, 0, 0) == []
+    assert found("SELECT id FROM user WHERE id > {value} LIMIT 10", 0, 10, 20) == []
+    [(kind, count, label, hint)] = found("SELECT count(*) FROM user WHERE name = 'u{value}'", 1, 2)
+    assert (kind, count) == ("repeated_statement", 2)
+    assert label == "SELECT count(*) FROM user WHERE name = ?"
+    assert "group_by(name)" in hint
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "/* SELECT */ UPDATE user SET name = 'x' WHERE id = {i}",
+        "-- SELECT\nUPDATE user SET name = 'x' WHERE id = {i}",
+        "/* page */ WITH u AS (SELECT 1) UPDATE user SET name = 'x' WHERE id = {i}",
+    ],
+)
+def test_a_write_behind_a_comment_is_not_a_read(session: Session, sql: str) -> None:
+    with record() as spy:
+        for n in (1, 2, 3):
+            session.execute(text(sql.format(i=n)))
+    assert spy.findings() == []
+    assert spy.query_count == 3
 
 
 def test_driver_sql_that_writes_is_not_a_read(engine: Engine) -> None:

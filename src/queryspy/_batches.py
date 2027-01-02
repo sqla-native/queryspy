@@ -164,26 +164,30 @@ def _range_of(ends: list[tuple[Any, int, Any]]) -> _Range | None:
 _VALUE = r"(?::\w+|-?\d+|'(?:[^']|'')*')"
 _TYPE = r"(?:\(\s*\d+(?:\s*,\s*\d+)?\s*\))?"
 # ``CAST(:id AS bigint)``, ``:id::bigint`` and ``(:id)::bigint`` are the value, for a driver
-# that has to be told its type.
+# that has to be told its type. So are MySQL's ``CONVERT(:id, signed)`` and ``> (:id)``.
 _TYPED = re.compile(
     rf"\bCAST\s*\(\s*(?P<cast>{_VALUE})\s+AS\s+[\w\s.\"]{{1,60}}"
     rf"{_TYPE}[\w\s]{{0,30}}(?:\[\s*\]\s*)*\)"
     rf"|(?:(?P<typed>{_VALUE})|\(\s*(?P<bracketed>{_VALUE})\s*\))"
     rf"\s*::\s*[\w.\"]+(?:\s+(?:precision|varying))?{_TYPE}"
-    r"(?:\s+with(?:out)?\s+time\s+zone)?(?:\[\s*\])*",
+    r"(?:\s+with(?:out)?\s+time\s+zone)?(?:\[\s*\])*"
+    rf"|\bCONVERT\s*\(\s*(?P<converted>{_VALUE})\s*,\s*\w+(?:\s+\w+)?{_TYPE}\s*\)"
+    rf"|(?<=[<>=])\s*\(\s*(?P<alone>{_VALUE})\s*\)(?!\s*::)",
     re.IGNORECASE,
 )
+# ``e <=> :e``, ``tags @> :tags`` and ``data ->> 'a'`` put nothing in an order.
+_LESS_OR_MORE = r"(?<![-+*/<>=~!@#%^&|?])(?:<=|>=|<(?!>)|>)"
 _TEXT_ROLES = re.compile(
     rf"\bLIMIT\s+(?P<skipped>{_VALUE})\s*,\s*(?P<page>{_VALUE})"
     rf"|(?:\bLIMIT|\bFETCH\s+(?:FIRST|NEXT))\s+(?P<limit>{_VALUE})"
     rf"|\bOFFSET\s+(?P<offset>{_VALUE})"
-    rf"|(?:<=|>=|<(?!>)|(?<!<)>)\s*(?:(?P<bounds>{_VALUE})"
+    rf"|{_LESS_OR_MORE}\s*(?:(?P<bounds>{_VALUE})"
     rf"|(?:ROW\s*)?(?P<row>\(\s*{_VALUE}(?:\s*,\s*{_VALUE})+\s*\)))",
     re.IGNORECASE,
 )
 _COLUMN = r"(?<![\w.\"`])((?:[\w\"`]+\.)*[\w\"`]+)"
 _COMPARED = re.compile(rf"{_COLUMN}\s*=\s*({_VALUE})(?![\w.])")
-_ORDERED = re.compile(rf"{_COLUMN}\s*[<>]=?\s*(:\w+)")
+_ORDERED = re.compile(rf"{_COLUMN}\s*{_LESS_OR_MORE}\s*(:\w+)")
 # ``day = :day``, next to ``day > :day``: the next page by two columns, spelled out.
 _EQUAL = re.compile(r"(?<![<>!])=\s*(:\w+)")
 # ``IN (1, 2)``, ``IN (:a, :b)``, ``IN ((1, 'x'), (2, 'y'))``, which SQLite

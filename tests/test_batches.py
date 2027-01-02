@@ -691,10 +691,14 @@ def test_the_column_that_says_whose_rows_a_run_wants() -> None:
         r":last\:\:timestamp(3) with time zone",
         "CAST(:last AS timestamp(3) with time zone)",
         'CAST(:last AS app."key")',
+        "(:last)",
+        "CONVERT(:last, signed)",
+        "convert( :last , decimal(10, 2))",
+        "CONVERT(:last, UNSIGNED INTEGER)",
     ],
 )
 def test_the_type_of_a_value_in_text_is_no_part_of_the_question(value: str) -> None:
-    """Written for PostgreSQL, whose drivers often have to be told."""
+    """Written for PostgreSQL, whose drivers often have to be told, and for MySQL."""
 
     def how(rest: str, *lasts: int) -> Excuse | None:
         statement = text(f"SELECT id FROM t WHERE {rest}")
@@ -704,6 +708,42 @@ def test_the_type_of_a_value_in_text_is_no_part_of_the_question(value: str) -> N
     assert how(f"id > {value} ORDER BY id LIMIT 10", 0, 10, 20) is Excuse.PAGES
     assert how(f"id > {value} ORDER BY id LIMIT 10", 0, 1, 2) is None
     assert how(f"owner = {value} ORDER BY id LIMIT 10", 0, 10, 20) is None
+
+
+def test_a_value_in_brackets_that_also_says_whose_rows_are_wanted() -> None:
+    statement = text("SELECT id FROM t WHERE id > :id AND owner = (:id) ORDER BY id LIMIT 10")
+    runs = [(statement, {"id": key}) for key in (0, 10, 20)]
+    assert batched_as(runs, lambda: False, lambda: False, lambda: False) is None
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "WHERE id <=> :it LIMIT 10",
+        "WHERE tags @> :it LIMIT 10",
+        "WHERE net >>= :it LIMIT 10",
+        "WHERE net >> :it LIMIT 10",
+        "WHERE net << :it LIMIT 10",
+        "ORDER BY place <-> :it LIMIT 5",
+        "ORDER BY place <-> CAST(:it AS point) LIMIT 5",
+        "ORDER BY place <#> :it LIMIT 5",
+        "ORDER BY data ->> :it LIMIT 5",
+    ],
+)
+def test_an_operator_that_ends_like_a_comparison_makes_no_page(question: str) -> None:
+    statement = text(f"SELECT id FROM t {question}")
+    for values in ((10, 20, 30), (30, 20, 10), ("[1]", "[2]")):
+        runs = [(statement, {"it": value}) for value in values]
+        assert batched_as(runs, lambda: False, lambda: False, lambda: False) is None
+
+
+@pytest.mark.parametrize(
+    "rest",
+    ["WHERE tags @> '{}' AND id > :last LIMIT 10", "WHERE data->>'a' = 'x' AND id>:last LIMIT 10"],
+)
+def test_a_page_next_to_such_an_operator(rest: str) -> None:
+    runs = [(text(f"SELECT id FROM t {rest}"), {"last": last}) for last in (0, 10, 20)]
+    assert batched_as(runs, lambda: False, lambda: False, lambda: False) is Excuse.PAGES
 
 
 def test_a_position_that_is_called_a_row() -> None:
